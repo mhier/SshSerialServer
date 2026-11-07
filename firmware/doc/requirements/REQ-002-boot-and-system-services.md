@@ -1,0 +1,116 @@
+# REQ-002 — Boot Sequence and System Services
+
+**Category:** System services (boot, storage, persistence, health)
+**Status:** Draft
+
+---
+
+## REQ-002-01 — Deterministic boot order (Must)
+
+`app_main()` initialises, in this order, before the device is considered up:
+
+1. NVS (`nvs_flash_init()`, erase+retry on `NO_FREE_PAGES`/`NEW_VERSION_FOUND`).
+2. LittleFS mount on the data partition.
+3. Host key load/create (see `REQ-003`).
+4. Network backend bring-up (see `REQ-010`).
+5. SSH server task start (see `REQ-003`).
+6. Fan task start, gated by `CONFIG_APP_FAN_ENABLE` (see `REQ-009`).
+7. UART2 history reader start, gated by `CONFIG_APP_RPI_HISTORY_ENABLE` (see
+   `REQ-008-08`) — this begins capturing Pi output immediately, before any
+   session exists.
+8. mDNS announcement of `<hostname>.local`.
+9. Rollback grace timer / health marking (see REQ-002-05).
+
+Failures of steps 1–5 are fatal and are logged with the ESP-IDF error name;
+steps 6–8 log a warning and continue (the SSH server must stay reachable).
+
+**Verification:** QEMU test 1 (boot smoke).
+
+## REQ-002-02 — Persistent key/value storage in NVS (Must)
+
+- NVS is used for the authorized-key keyring (namespace `sshkeys`, see
+  `REQ-004`) and for the **fan speed setting** (namespace `fanconf`, see
+  `REQ-009-06`), plus small counters/flags (e.g. boot-count diagnostics).
+- NVS must survive OTA updates unchanged; the update path never erases NVS.
+- NVS handles are opened lazily and closed when unused (RAII,
+  `NFR-000-13`); a single NVS partition is shared by the namespaces.
+
+## REQ-002-03 — LittleFS filesystem (Must)
+
+- A LittleFS instance is mounted at `/littlefs` on the `spiffs`-subtype data
+  partition (≈1.31 MB, see `REQ-011`).
+- LittleFS holds the SSH host key (and no other persistent data).
+- The filesystem is **never** reformatted automatically. A mount failure is
+  reported as an explicit error in the boot log and the device continues with an
+  in-RAM host key plus a warning (a reformat would silently destroy the stored
+  host key and change the host identity). Recovering a corrupt LittleFS is a
+  deliberate manual action (erase+reflash), not an automatic one.
+
+**Verification:** QEMU test 2 (host-key/NVS persistence across a re-run on the
+same flash image).
+
+## REQ-002-04 — Diagnostics at boot (Must)
+
+At boot the ESP32 logs (UART0 only):
+
+- firmware version + build ID, target, IDF version,
+- hostname, SSH port, configured user,
+- network backend and IP address once acquired,
+- LittleFS mount result and free space,
+- fingerprint of the loaded SSH host key (SHA-256, `SHA256:…` Base64),
+- number of authorized keys (all equal; origins shown per key in `key list`) — **not** the keys themselves,
+- loaded fan setting (mode `open`/`closed` plus duty or setpoint, and whether it
+  came from NVS or was defaulted),
+- free heap after initialisation.
+
+**Verification:** QEMU test 1 asserts version, mount result and host-key
+fingerprint lines.
+
+## REQ-002-05 — Health marking / rollback grace period (Must)
+
+- With `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, a freshly booted image is in
+  the "pending verify" state.
+- The app calls `esp_ota_mark_app_valid_cancel_rollback()` only after it is
+  healthy: the SSH server is listening **and** `CONFIG_APP_MARK_VALID_GRACE_MS`
+  has elapsed. The network/link state is deliberately **not** a condition: a
+  healthy image must not be rolled back because Wi-Fi is down at boot
+  (`NFR-000-04`). Link bring-up is best-effort and does not gate health marking.
+- `CONFIG_APP_MARK_VALID_DISABLE=y` exists only to let the QEMU test force a
+  rollback; it is off in all shipped configurations and its presence must be
+  visible in the boot log.
+
+**Verification:** QEMU test 7.
+
+## REQ-002-06 — Task watchdog (Must)
+
+- The IDLE task watchdog and a task watchdog on the SSH, network and fan task
+  are enabled (`CONFIG_ESP_TASK_WDT_*` plus per-task
+  `esp_task_wdt_add()`/`esp_task_wdt_reset()`).
+- A hung SSH session (blocking wolfSSH I/O) must not starve the watchdog: the
+  socket receive has a timeout, so a dead peer frees the session instead of
+  hanging the task forever.
+
+**Verification:** QEMU test: kill the client mid-session → device accepts a
+new connection within the socket timeout.
+
+## REQ-002-07 — Versioning (Must)
+
+The firmware exposes a single version string, taken from `git describe --dirty`
+at build time (there is **no** Kconfig fallback string — the build fails if the
+string cannot be derived). It is:
+
+- printed at boot,
+- shown in the interactive banner and in `status`,
+- different between the two images used in the update tests (so QEMU tests can
+  prove which slot is running).
+
+**Verification:** QEMU tests 5 and 7 read the version string from the console.
+
+## REQ-002-08 — Hostname and mDNS (Should)
+
+- `<hostname>` is a Kconfig option (default `esp32serialconsole`).
+- mDNS publishes `<hostname>.local` so `ssh console@<hostname>.local` works
+  without knowing the IP. mDNS failure is non-fatal.
+
+**Note:** mDNS resolution is not exercised in QEMU (user-mode networking plus
+mDNS is out of scope); tests use the emulated IP address.

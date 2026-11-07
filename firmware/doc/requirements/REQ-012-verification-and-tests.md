@@ -1,0 +1,83 @@
+# REQ-012 — Verification: QEMU Smoke Tests and Hardware Checklist
+
+**Category:** Verification / test
+**Status:** Draft
+
+---
+
+## REQ-012-01 — Test layer and tooling (Must)
+
+- Automated tests live in `firmware/test/qemu/` and are driven by
+  **pytest + pytest-embedded's QEMU service** (`pytest-embedded-qemu`,
+  `--embedded-services qemu`); a plain shell/regex harness over
+  `idf.py qemu` is the documented fallback if that wiring proves unsuitable.
+- Toolchain prerequisites: ESP-IDF 5.x plus
+  `python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`.
+- QEMU is started with `idf.py qemu monitor` (+ `--flash-file <img>`,
+  `--qemu-extra-args` for the OpenCores NIC). Emulated features used: CPU,
+  UART, NOR flash (+MMU), eFuse, RNG, AES/SHA, timers, LEDC, **OpenCores
+  Ethernet**. Emulated-firmware tests therefore never rely on Wi-Fi, the GPIO
+  matrix, PCNT, RMT, I²C, I²S, SPI or USB.
+- Helper scripts build a **second, distinct** firmware image and merge it into
+  the other OTA slot (`esptool.py merge_bin`, `parttool.py write_partition`).
+
+## REQ-012-02 — Mandatory test cases (Must)
+
+| # | Test | Method / assertion | Covers |
+|---|---|---|---|
+| 1 | Boot smoke | `idf.py qemu monitor`: NVS init, LittleFS mount, host-key generation + fingerprint on UART0, SSH listening on emulated Ethernet | REQ-002-01/03/04, REQ-003-02, REQ-010-03 |
+| 2 | Persistence | re-run QEMU on the **same** `--flash-file`: identical host-key fingerprint, NVS keys from test 4 still present, and the persisted fan setting (set before the restart, read back after) unchanged | REQ-002-03, REQ-003-02, REQ-004-04, REQ-009-06 |
+| 3 | SSH auth (real client) | host `ssh` with the bootstrap key → `help`, `status`, `fan`; wrong key rejected; password auth refused; every former menu action answered by its exec command (`REQ-005-03`) | REQ-003-03, REQ-005 |
+| 4 | `key add`/`remove`/`clear` | log in with the only key → `key remove <own>` and `key clear yes` are **refused**; add an Ed25519 key → log in with it → remove the previously used key (allowed) → original key rejected afterwards | REQ-004-05/06 |
+| 5 | `scp` → OTA | `scp` an image with a distinct version → assert OTA write, `set_boot_partition`, reboot into v2 (version read from UART0) | REQ-006-01/02/03/04 |
+| 6 | Corrupt image | `scp` a truncated/garbage image → `esp_ota_abort()`, v1 keeps running | REQ-006-03 |
+| 7 | Rollback | boot a v2 built with `CONFIG_APP_MARK_VALID_DISABLE=y` → bootloader rolls back to v1 (assert rollback lines in the boot log) | REQ-006-04, REQ-002-05 |
+| 8 | eFuse sanity (optional) | `idf.py qemu efuse-burn …` / `--efuse-file` — only to sanity-check future secure-boot configuration | board has no secure boot in scope (`REQ-001-04`) |
+| 9 | Serial-bridge logic | first try IDF `uart_set_loop_back()`; if the QEMU UART does not implement it, a `CONFIG_APP_QEMU_TEST=y` stub transport feeds the bridge; assert byte-exact round trip over the SSH channel and clean `Ctrl-]` termination | REQ-008-02/04/06 |
+| 10 | Fan mode + setting (default + persistence) | on a fresh flash image `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` stores open/30 → restart reports `open`/`30` with source `nvs`; `fan 900` stores closed/900 → restart reports `fan_mode: closed`, `fan_setpoint_rpm: 900`; `fan off` then restart reports the **stored** mode again (off is not persisted); `fan duty 0` and `fan duty 99` are rejected/clamped with the applied value reported | REQ-009-03/06 |
+| 11 | Serial history replay | with the stub transport (`CONFIG_APP_QEMU_TEST=y`) feed synthetic Pi bytes **before** any session exists → connect `console` → the previously fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds → only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build → `console` starts blank | REQ-008-07/08 |
+
+Test 8 is optional and is **not** part of the pass/fail gate; tests 1–7 and 9–11
+are mandatory.
+
+Plus: a repeated connect/disconnect loop asserting stable free heap and no
+session leak (`REQ-003-07`).
+
+## REQ-012-03 — Hardware-only checklist (Must)
+
+Not emulatable, therefore verified manually on a real board and recorded in the
+README/issue tracker:
+
+- Wi-Fi association, reconnect after AP loss, RSSI accuracy.
+- RPi power-button pulse length and actual Pi reaction (restart, recovery
+  bootloader entry) — `REQ-007`.
+- Fan PWM→tacho: closed-loop RPM accuracy against a reference, the open-loop
+  duty→RPM curve, soft-start ramp on a scope, stall detection with the fan blocked,
+  inrush into L1 — `REQ-009`.
+- Real `scp` over Wi-Fi and the resulting boot of the new image.
+- Real RPi console baud timing / electrical levels through `RPI_CONSOLE`.
+- Serial history on real hardware: Pi output produced while nobody is connected
+  (e.g. a reboot) is still visible in the first seconds of a later `console`
+  session; sustained Pi output while idle does not overflow the driver ring
+  (`REQ-008-07/08`).
+- Flash flow over the `PROG` header with a 3.3 V adapter (`EN←RTS`, `IO0←DTR`),
+  `idf.py -p … flash monitor`.
+
+## REQ-012-04 — Traceability and reporting (Must)
+
+- Every requirement in `REQ-001` … `REQ-011` states its verification method
+  ("QEMU test n" or "hardware checklist"); the mapping is kept in this document
+  and kept up to date when tests change.
+- Test output must name the requirement IDs it covers, so a failing test
+  identifies the affected requirements.
+
+## REQ-012-05 — Test robustness (Should)
+
+- Tests must not depend on a specific host IP beyond QEMU's user-mode network
+  configuration; the device IP is either fixed by the QEMU network arguments or
+  discovered from the boot log.
+- Tests must not require manual steps or interactive typing at all: every test
+  action is an exec command (`REQ-005-02`), and tests clean up their flash image
+  per run unless the test explicitly checks persistence.
+- Timing assertions are generous enough for slow CI hosts (e.g. ≥5 s boot
+  timeout), with longer timeouts only for the `scp`/rollback cases.

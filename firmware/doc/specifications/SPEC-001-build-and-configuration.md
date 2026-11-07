@@ -1,0 +1,158 @@
+# SPEC-001 — Build System, Configuration and Partitioning
+
+**Implements:** `REQ-011-01` … `REQ-011-09`.
+**Status:** Draft (2026-11-07)
+**Normative:** yes — the concrete build/configuration contents are fixed here.
+
+---
+
+## SPEC-001-01 — Exactly two `CMakeLists.txt` (REQ-011-01)
+
+- `firmware/CMakeLists.txt` — project only: `cmake_minimum_required`,
+  `include($ENV{IDF_PATH}/tools/cmake/project.cmake)`,
+  `EXTRA_COMPONENT_DIRS` pointing at `src/`, a deliberately minimal
+  `COMPONENTS` list, then `project(esp32serialconsole)`. **No source lists,
+  no globs.**
+- `firmware/src/CMakeLists.txt` — the only place that enumerates files and the
+  place that sets the C++ standard:
+  `file(GLOB_RECURSE app_srcs CONFIGURE_DEPENDS "*.cpp")` +
+  `idf_component_register(SRCS ${app_srcs} INCLUDE_DIRS "../header" PRIV_REQUIRES …)`
+  with the C++ language level raised here if the IDF default is lower than the
+  required one (`NFR-000-13`).
+- Implementations are `.cpp`, headers are `.hpp` (`SPEC-000`); only
+  third-party (vendored/managed) code is C.
+- No `main/` directory; `app_main()` is defined in `src/app_main.cpp` with
+  `extern "C"` linkage (ESP-IDF's entry point) and the component is named `src`
+  (its directory name), so C and C++ sources in it are compiled and linked with
+  the C++ standard library available.
+- `CONFIGURE_DEPENDS` is mandatory so that adding/removing a source file
+  re-runs CMake (plain IDF `SRC_DIRS` globbing does not).
+
+**Rationale:** IDF evaluates each component's CMakeLists in a separate script
+pass, so a glob computed in the project file cannot be handed down to components.
+
+## SPEC-001-02 — Layout (REQ-011-02)
+
+```
+firmware/
+├── CMakeLists.txt, sdkconfig.defaults, sdkconfig.defaults.qemu
+├── partitions.csv, README.md, .gitignore
+├── components/wolfssl/include/user_settings.h
+├── header/            (*.hpp, one per module + config.hpp)
+├── src/               (*.cpp + CMakeLists.txt + idf_component.yml + Kconfig.projbuild)
+├── doc/               (requirements/, specifications/)
+└── test/qemu/         (pytest-embedded QEMU smoke tests + helpers)
+```
+
+`Kconfig.projbuild` and `idf_component.yml` must sit in the component directory
+(`src/`). `header/` is registered via `INCLUDE_DIRS "../header"`.
+
+## SPEC-001-03 — Dependency declaration and naming (REQ-011-03)
+
+- Managed components are declared in `src/idf_component.yml`:
+  `wolfssl/wolfssh` (pulls `wolfssl/wolfssl`), `espressif/mdns`,
+  `joltwallet/littlefs`; versions are **pinned** to a known-good pair validated
+  on IDF 5.x.
+- Naming: manager-installed components are referenced as
+  `namespace__name` (`wolfssl__wolfssh`, `wolfssl__wolfssl`,
+  `joltwallet__littlefs`, `espressif__mdns`); a locally vendored copy in
+  `components/` is referenced by its bare directory name. **One mechanism per
+  dependency** — mixed vendored/managed copies of the same library are
+  forbidden.
+- `idf.py reconfigure` after adding/updating managed components.
+
+## SPEC-001-04 — Single wolfSSL configuration (REQ-011-04)
+
+- Exactly **one** `user_settings.h` exists in the project, at
+  `components/wolfssl/include/user_settings.h`; it is the only place that
+  configures wolfSSL/wolfSSH and is used by both libraries.
+- It must: define `WOLFSSL_ESPIDF`/`WOLFSSL_USER_SETTINGS`-style config,
+  disable TLS/DTLS and unneeded RSA/ECC, enable Curve25519 KEX, Ed25519,
+  AES-GCM/CTR, HMAC-SHA2, SHA-256/512, enable `WOLFSSH_SCP`
+  (no `WOLFSSH_SFTP`), and trim debugging.
+- Any additional wolfSSL copy anywhere in the tree is a defect.
+- The set of accepted user-auth key types (`REQ-004-03`) is bounded by the
+  algorithm features enabled here.
+
+## SPEC-001-05 — Kconfig tunables (REQ-011-05)
+
+`src/Kconfig.projbuild` defines, with defaults:
+
+- network: backend choice, Wi-Fi SSID/PSK, hostname, mDNS enable;
+- SSH: port (22), username (`console`), `CONFIG_APP_SSH_ROOT_KEY`
+  (non-empty enforced at build time), max line lengths;
+- board I/O: fan PWM/tacho GPIO + frequency + mode/duty/RPM defaults (**first
+  boot: open loop at 50 % duty** (`CONFIG_APP_FAN_DEFAULT_MODE=open`,
+  `CONFIG_APP_FAN_DEFAULT_DUTY_PCT=50`); closed-loop default 500 RPM) + gains +
+  clamps (`CONFIG_APP_FAN_DUTY_MIN/MAX`) + soft-start
+  (`CONFIG_APP_FAN_SOFTSTART_MS`) + stall thresholds
+  (`CONFIG_APP_FAN_STALL_RPM`, `CONFIG_APP_FAN_STALL_TIME_MS`) + stall retry
+  delay (`CONFIG_APP_FAN_STALL_RETRY_MS`, default 2000), NVS namespace names,
+  `CONFIG_APP_FAN_ENABLE`;
+- RPi: PWR/BOOT_SEL GPIO + hold/settle timings
+  (`CONFIG_APP_PWR_HOLD_MS`, `CONFIG_APP_PWR_SETTLE_MS`,
+  `CONFIG_APP_BOOT_SEL_HOLD_MS`);
+- bridge: baud, escape character, buffer sizes, and the Pi-console history:
+  `CONFIG_APP_RPI_HISTORY_ENABLE` (default `y`),
+  `CONFIG_APP_RPI_HISTORY_BYTES` (default 4096, range 512–32768),
+  `CONFIG_APP_RPI_HISTORY_MAX_LINE` (default 512),
+  `CONFIG_APP_RPI_HISTORY_POLL_MS` (default 10),
+  `CONFIG_APP_RPI_RX_BUFFER` (driver RX ring, default 2048);
+- lifecycle: `CONFIG_APP_MARK_VALID_GRACE_MS`, `CONFIG_APP_MARK_VALID_DISABLE`,
+  `CONFIG_APP_QEMU_TEST`, log level.
+
+No magic number in the code may shadow a tunable listed here (`NFR-000-08`).
+
+## SPEC-001-06 — Partition table (REQ-011-06)
+
+```
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x150000,
+app1,     app,  ota_1,   0x160000, 0x150000,
+littlefs, data, spiffs,  0x2B0000, 0x150000,
+```
+
+- Sums to 0x400000 (4 MB); app slots ≈1.31 MB each (1,376,256 B); LittleFS
+  ≈1.31 MB on the `spiffs` subtype (mounted by LittleFS, `REQ-002-03`).
+- The table is a checked-in `partitions.csv` referenced from
+  `sdkconfig.defaults` via `CONFIG_PARTITION_TABLE_CUSTOM`.
+
+## SPEC-001-07 — sdkconfig defaults (REQ-011-07)
+
+`sdkconfig.defaults` sets: 4 MB flash, custom partition table,
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`,
+`CONFIG_COMPILER_OPTIMIZATION_SIZE=y`, Bluetooth disabled, SD/SPI-FFat
+disabled/not linked, LittleFS enabled, mDNS enabled, task watchdog enabled.
+
+`sdkconfig.defaults.qemu` (test builds only) sets:
+`CONFIG_APP_NET_BACKEND_QEMU_ETH=y`, `CONFIG_ETH_USE_OPENETH=y`,
+`CONFIG_APP_FAN_ENABLE=n`, and — only for the rollback test image —
+`CONFIG_APP_MARK_VALID_DISABLE=y`.
+
+## SPEC-001-08 — Build hygiene and reproducibility (REQ-011-08)
+
+- `.gitignore` covers `build/`, `sdkconfig`, `sdkconfig.old`,
+  `managed_components/` and `test/qemu/**/build/`.
+- The resolved `dependencies.lock` **is committed**, so a clean checkout builds
+  reproducibly with the pinned component versions.
+- No generated file and no private key is committed.
+- C++ configuration is explicit in `sdkconfig.defaults`: the required C++
+  standard (`CONFIG_COMPILER_CXX_*`/language-level setting), **exceptions and
+  RTTI disabled** (IDF default, kept), and no C++ streams/global constructors
+  where avoidable (`-fno-exceptions -fno-rtti`, no iostream). The build must
+  fail loudly if a source uses an allocating standard container in project code
+  (`SPEC-000` acceptance check).
+
+## SPEC-001-09 — Build success criteria (REQ-011-09)
+
+- `idf.py set-target esp32 && idf.py build` succeeds with no warnings from
+  project sources, and `idf.py qemu monitor` reuses the same build.
+- App size < the OTA slot (1,310,720 B budget / 1,376,256 B slot, `NFR-000-06`);
+  the size is reported by the tests.
+- The build uses the required C++ standard with exceptions/RTTI off, and the
+  C++ interoperability with the C components (wolfSSH/wolfSSL, lwIP, NVS, OTA)
+  compiles without `extern "C"`-related warnings.
+- The build fails loudly (not silently) if the bootstrap key is empty or if a
+  configuration contradiction is detected (e.g. WiFi backend without an SSID).
