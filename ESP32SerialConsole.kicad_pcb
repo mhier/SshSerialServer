@@ -150,7 +150,7 @@
 				)
 			)
 		)
-		(property "Value" "BAT54C"
+		(property "Value" "BAT54S"
 			(at 0 2.4 0)
 			(layer "F.Fab")
 			(uuid "fee2719e-82d7-4fa3-97dc-f9d2e31ec721")
@@ -161,7 +161,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "http://www.diodes.com/_files/datasheets/ds11005.pdf"
+		(property "Datasheet" "https://www.diodes.com/assets/Datasheets/ds11005.pdf"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -172,7 +172,7 @@
 				)
 			)
 		)
-		(property "Description" "dual schottky barrier diode, common cathode"
+		(property "Description" "Vr 30V, If 200mA, Dual schottky barrier diode, in series, SOT-323"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -492,6 +492,7 @@
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(roundrect_rratio 0.25)
 			(net "GND")
+			(pinfunction "A_1")
 			(pintype "passive")
 			(uuid "1593c19e-e34f-4eb9-a15f-3bd054a3306a")
 		)
@@ -500,7 +501,8 @@
 			(size 1.475 0.6)
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(roundrect_rratio 0.25)
-			(net "unconnected-(D1-Pad2)")
+			(net "unconnected-(D1-K-Pad2)")
+			(pinfunction "K_2")
 			(pintype "passive+no_connect")
 			(uuid "13b2c9ce-789c-4bf8-b3e8-311a287c28f6")
 		)
@@ -510,6 +512,7 @@
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(roundrect_rratio 0.25)
 			(net "/FAN_SW")
+			(pinfunction "COM_3")
 			(pintype "passive")
 			(uuid "15030918-ab6b-43c3-abdb-791516ee306f")
 		)
