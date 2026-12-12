@@ -19,3 +19,8 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch);
  * ssh_server after authentication. The key commands need it for the lockout
  * invariant (REQ-004-06): the session's own key cannot be removed. */
 void ssh_commands_set_session_fingerprint(std::string_view fingerprint);
+
+/* A `reboot` command asked for a restart. Dispatch returns so that the exit
+ * status and the channel close still reach the client; the ssh_server task
+ * restarts the device once the session has been cleaned up (SPEC-007). */
+bool ssh_commands_reboot_pending();

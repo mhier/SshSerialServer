@@ -12,7 +12,6 @@
 
 #include "config.hpp"
 #include "esp_log.h"
-#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "fan.hpp"
@@ -31,6 +30,7 @@
 namespace {
 
 std::string_view s_session_fingerprint;
+bool s_reboot_pending = false;
 
 /* Static reply buffers: command output is written straight to the channel;
  * the SSH task is the only caller (single session), so one buffer per module
@@ -340,6 +340,11 @@ void ssh_commands_set_session_fingerprint(std::string_view fingerprint)
     s_session_fingerprint = fingerprint;
 }
 
+bool ssh_commands_reboot_pending()
+{
+    return s_reboot_pending;
+}
+
 int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
 {
     const cmd_core::Command cmd =
@@ -383,10 +388,13 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
         return 0;
     }
     case cmd_core::Verb::Reboot: {
+        /* Reply and let the session close (exit status, channel close), then
+         * restart from the ssh_server task after the cleanup (SPEC-007). A
+         * restart from here would kill the connection without a close, and
+         * an ssh client would then hang until its own timeout. */
         out(ch, "rebooting...");
-        vTaskDelay(pdMS_TO_TICKS(100)); /* let the reply reach the client */
-        esp_restart();
-        return 0; /* not reached */
+        s_reboot_pending = true;
+        return 0;
     }
     case cmd_core::Verb::Exit:
         return 0;

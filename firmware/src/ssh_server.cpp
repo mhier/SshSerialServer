@@ -280,7 +280,9 @@ void service_until_close(WOLFSSH *ssh, int fd)
     }
 }
 
-void handle_session(int client_fd)
+/* Returns the session-end reason; the caller logs it after this function
+ * returns, i.e. after the RAII guards released session, context and socket. */
+const char *handle_session(int client_fd)
 {
     SessionCtx sctx;
 
@@ -301,7 +303,7 @@ void handle_session(int client_fd)
     if (ctx.get() == nullptr) {
         ESP_LOGE(TAG, "wolfSSH_CTX_new failed");
         close(client_fd);
-        return;
+        return "context";
     }
     wolfSSH_SetUserAuth(ctx.get(), &public_key_auth_cb);
     wolfSSH_SetUserAuthTypes(ctx.get(), &user_auth_types_cb);
@@ -314,7 +316,7 @@ void handle_session(int client_fd)
     if (key_ret != WS_SUCCESS) {
         ESP_LOGE(TAG, "host key rejected by wolfSSH (ret %d)", key_ret);
         close(client_fd);
-        return;
+        return "host-key";
     }
     wolfSSH_CTX_SetChannelReqShellCb(ctx.get(), &channel_req_shell_cb);
     wolfSSH_CTX_SetChannelReqExecCb(ctx.get(), &channel_req_exec_cb);
@@ -324,7 +326,7 @@ void handle_session(int client_fd)
     SessionGuard session(wolfSSH_new(ctx.get()), client_fd);
     if (session.get() == nullptr) {
         ESP_LOGE(TAG, "wolfSSH_new failed");
-        return; /* SessionGuard closes the socket */
+        return "session-alloc"; /* SessionGuard closes the socket */
     }
     wolfSSH_SetUserAuthCtx(session.get(), &sctx);
     wolfSSH_SetChannelReqCtx(session.get(), &sctx);
@@ -384,8 +386,7 @@ void handle_session(int client_fd)
     /* session_cleanup: RAII releases session, context and socket (the
      * SessionGuard/CtxGuard destructors); on a bridge session the bridge was
      * released by serial_bridge_run itself and UART2 was never flushed. */
-    ESP_LOGI(TAG, "session closed (%s), free heap: %u", reason,
-             static_cast<unsigned>(esp_get_free_heap_size()));
+    return reason;
 }
 
 /* --- Accept loop ------------------------------------------------------------- */
@@ -437,7 +438,20 @@ void ssh_server_task(void *arg)
         /* The listen backlog is 1, so a second connection waits at the TCP
          * level until this session ends (REQ-003-05 queued/refused record). */
         ESP_LOGI(TAG, "connection accepted from %s", inet_ntoa(peer.sin_addr));
-        handle_session(client_fd);
+        const char *reason = handle_session(client_fd);
+        /* Logged after the session released its buffers, so the figure is
+         * comparable across sessions (heap-leak check, SPEC-012). */
+        ESP_LOGI(TAG, "session closed (%s), free heap: %u", reason,
+                 static_cast<unsigned>(esp_get_free_heap_size()));
+
+        /* `reboot` (SPEC-007): the reply, the exit status and the channel
+         * close are on the wire and the session is released, so the restart
+         * cannot strand the client. */
+        if (ssh_commands_reboot_pending()) {
+            ESP_LOGI(TAG, "reboot requested; restarting");
+            vTaskDelay(pdMS_TO_TICKS(100)); /* let UART0 drain */
+            esp_restart();
+        }
     }
 }
 
