@@ -26,7 +26,7 @@ def _session_end(qemu, reason: str = "exec") -> int:
     return _free_heap(line)
 
 
-def test_heap_stability(qemu, client_key, images):  # noqa: ARG001
+def test_heap_stability(qemu, client_key, images):
     mark = qemu.log_mark()
 
     def cycle() -> int:
