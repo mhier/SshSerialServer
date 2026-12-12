@@ -1,25 +1,45 @@
 """Heap-loop: repeated connect/disconnect (and an aborted scp) asserting a
 stable free heap and no session leak - REQ-003-07, NFR-000-06 (SPEC-012).
 
-Every session end logs "session closed (<reason>), free heap: <n>" on UART0;
-the test extracts those figures and checks that they do not drift."""
+Every session end logs "session closed (<reason>), free heap: <n>" on UART0
+after the session released its buffers; the test reads those figures from the
+current run only (the log file is appended across runs and restarts)."""
 
 import re
 import subprocess
 import time
 
-from conftest import ssh_run  # noqa: F401
+from conftest import ssh_run
+
+DRIFT_LIMIT = 8192
+
+
+def _free_heap(line: str) -> int:
+    match = re.search(r"free heap: (\d+)", line)
+    assert match, line
+    return int(match.group(1))
+
+
+def _session_end(qemu, reason: str = "exec") -> int:
+    """Wait for the next session-end line and return its free-heap figure."""
+    line = qemu.wait_for(rf"session closed \({reason}\), free heap: \d+")
+    return _free_heap(line)
 
 
 def test_heap_stability(qemu, client_key, images):  # noqa: ARG001
-    # Warm-up session.
-    assert ssh_run(client_key, qemu.port, "status").returncode == 0
+    mark = qemu.log_mark()
 
-    # Repeated connect/disconnect cycles.
-    for _ in range(10):
+    def cycle() -> int:
         assert ssh_run(client_key, qemu.port, "status").returncode == 0
+        return _session_end(qemu)
 
-    # An aborted scp: the OTA handle is released, the device stays alive.
+    baseline = cycle()  # warm-up session
+    heaps = [cycle() for _ in range(10)]
+    assert max(heaps) - min(heaps) < DRIFT_LIMIT, f"free heap drift: {heaps}"
+    assert abs(max(heaps) - baseline) < DRIFT_LIMIT, (baseline, heaps)
+
+    # An aborted scp: the client disappears mid-transfer, the device must
+    # release the session and the OTA handle.
     v2_app, _ = images["v2"]
     proc = subprocess.Popen(
         ["scp", "-O", "-P", str(qemu.port), "-i", str(client_key),
@@ -30,19 +50,12 @@ def test_heap_stability(qemu, client_key, images):  # noqa: ARG001
     time.sleep(2)
     proc.kill()
     proc.wait(timeout=10)
+    _session_end(qemu, reason="scp-failed")
 
-    # Let the device log the aborted session's end.
-    deadline = time.time() + 15
-    heaps = []
-    while time.time() < deadline:
-        heaps = [int(m) for m in re.findall(r"free heap: (\d+)",
-                                            qemu.log_path.read_text())]
-        if len(heaps) >= 12:
-            break
-        time.sleep(1)
+    # The device still serves and has recovered the aborted transfer's heap
+    # (transient buffer growth is tolerated, a leak is not).
+    after = cycle()
+    assert abs(after - baseline) < DRIFT_LIMIT, (baseline, after)
 
-    assert len(heaps) >= 12, f"too few session-end logs: {len(heaps)}"
-    # No growth across the cycles (allow noise, forbid a trend).
-    assert max(heaps) - min(heaps) < 8192, f"free heap drift: {heaps}"
-    # The device still serves after the aborted transfer.
-    assert ssh_run(client_key, qemu.port, "status").returncode == 0
+    # Nothing beyond the current run's sessions was counted.
+    assert len(re.findall(r"session closed", qemu.log_since(mark))) == 13

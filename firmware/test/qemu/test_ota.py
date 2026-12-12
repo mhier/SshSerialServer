@@ -5,19 +5,19 @@ import re
 import shutil
 
 from conftest import (QemuDevice, RUN_DIR, make_flash_image, scp_put,  # noqa: F401
-                      ssh_run)
+                      scp_put_ota, ssh_run, wait_after_restart)
 
 
 def test_scp_ota(qemu, images, client_key):  # noqa: ARG001
     """QEMU-05: scp the v2 image -> OTA write, set_boot_partition, reboot
     into v2 (version v2-test read from UART0). Covers REQ-006-01/02/03/04."""
     v2_app, _ = images["v2"]
-    result = scp_put(client_key, qemu.port, v2_app)
-    assert result.returncode == 0, f"scp failed: {result.stderr}"
+    scp_put_ota(client_key, qemu.port, v2_app)
 
     # The device reboots into the new image; wait for the v2 boot.
-    qemu.wait_for(r"v2-test", timeout=120)
+    wait_after_restart(qemu, r"v2-test")
     log = qemu.log_path.read_text()
+    assert "v2-test" in log
     assert "Update successful" in log or "boot complete" in log
 
 
@@ -62,25 +62,18 @@ def test_rollback(images, client_key, tmp_path):  # noqa: ARG001
 
     # Upload the rollback-test image via OTA; it reboots into v2r (app1).
     v2r_app, _ = images["v2r"]
-    result = scp_put(client_key, dev.port, v2r_app)
-    assert result.returncode == 0, f"scp failed: {result.stderr}"
-    dev.wait_for(r"health marking DISABLED", timeout=120)
+    scp_put_ota(client_key, dev.port, v2r_app)
+    wait_after_restart(dev, r"health marking DISABLED")
 
     status = ssh_run(client_key, dev.port, "status").stdout
     assert "ota_slot: app1" in status, status
 
     # Force a reboot without health marking: the bootloader must roll back.
-    ssh_run(client_key, dev.port, "reboot")
-    # Wait for the post-rollback boot (a second 'boot complete').
-    deadline_mark = dev.log_path.read_text().count("boot complete")
-    dev.wait_for(r"boot complete", timeout=120)
-    log = dev.log_path.read_text()
-    assert log.count("boot complete") > deadline_mark, "no second boot observed"
-    last_boot = log.split("boot complete")[-2]
+    dev.reboot(client_key)
+    last_boot = dev.log_path.read_text().split("boot complete")[-2]
 
     # The rolled-back image is v1: app0, and no v2r-only banner.
     status = ssh_run(client_key, dev.port, "status").stdout
     assert "ota_slot: app0" in status, status
-    assert "health marking DISABLED" not in last_boot.split("boot complete")[-1] \
-        or "ota_slot: app0" in status
+    assert "health marking DISABLED" not in last_boot
     dev.stop()

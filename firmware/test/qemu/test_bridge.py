@@ -10,14 +10,20 @@ holds at attach time through the history replay.
 
 import subprocess
 
-from conftest import ssh_run  # noqa: F401
+from conftest import ssh_args, ssh_run  # noqa: F401
+
+# An exec command is limited to CONFIG_APP_SSH_CMD_MAX_LEN (512) bytes; each
+# fed chunk stays well below it after the hex expansion (2 chars per byte).
+FEED_CHUNK_BYTES = 240
 
 
 def feed(client_key, port, data: bytes):  # noqa: ANN001, ANN202
-    hex_data = data.hex()
-    result = ssh_run(client_key, port, f"qemu_uart_feed {hex_data}")
-    assert result.returncode == 0, result.stderr
-    return result
+    """Feed the stub transport in chunks the exec command limit can carry."""
+    for start in range(0, len(data), FEED_CHUNK_BYTES):
+        hex_data = data[start:start + FEED_CHUNK_BYTES].hex()
+        result = ssh_run(client_key, port, f"qemu_uart_feed {hex_data}")
+        assert result.returncode == 0, result.stderr
+    return None
 
 
 def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
@@ -30,9 +36,7 @@ def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
     # console: the fed bytes arrive (replay), then the session stays open
     # until the escape. Send Ctrl-] on the channel's stdin.
     proc = subprocess.Popen(
-        ["ssh", "-p", str(qemu.port), "-i", str(client_key),
-         "-o", "UserKnownHostsFile=" + str(qemu.log_path.parent / "known_hosts"),
-         "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR",
+        ["ssh", *ssh_args(client_key, qemu.port),
          f"console@127.0.0.1", "console"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
@@ -62,9 +66,7 @@ def test_history_replay(qemu, client_key):  # noqa: ARG001
     feed(client_key, qemu.port, payload)
 
     proc = subprocess.Popen(
-        ["ssh", "-p", str(qemu.port), "-i", str(client_key),
-         "-o", "UserKnownHostsFile=" + str(qemu.log_path.parent / "known_hosts"),
-         "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR",
+        ["ssh", *ssh_args(client_key, qemu.port),
          "console@127.0.0.1", "console"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
@@ -97,9 +99,7 @@ def test_history_disabled_blank_start(images, client_key):  # noqa: ARG001
     # Feeding is a no-op without the reader task; console must start blank:
     # the first bytes received are only what the (empty) transport delivers.
     proc = sp.Popen(
-        ["ssh", "-p", str(dev.port), "-i", str(client_key),
-         "-o", "UserKnownHostsFile=" + str(RUN_DIR / "known_hosts"),
-         "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR",
+        ["ssh", *ssh_args(client_key, dev.port),
          "console@127.0.0.1", "console"],
         stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE,
     )

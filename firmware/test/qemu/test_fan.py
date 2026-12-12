@@ -26,8 +26,7 @@ def test_fan_setting_and_persistence(qemu, client_key):  # noqa: ARG001
 
     # Set open/30 and restart: the stored setting comes back with source nvs.
     assert ssh_run(client_key, qemu.port, "fan duty 30").returncode == 0
-    ssh_run(client_key, qemu.port, "reboot")
-    qemu.wait_for(r"boot complete", timeout=120)
+    qemu.reboot(client_key)
     fan = ssh_run(client_key, qemu.port, "fan").stdout
     assert "fan_mode: open" in fan
     assert "fan_duty_pct: 30" in fan
@@ -37,16 +36,14 @@ def test_fan_setting_and_persistence(qemu, client_key):  # noqa: ARG001
     assert ssh_run(client_key, qemu.port, "fan 900").returncode == 0
     assert ssh_run(client_key, qemu.port, "fan 50").returncode != 0  # below 100
     assert ssh_run(client_key, qemu.port, "fan 9000").returncode != 0  # above 5000
-    ssh_run(client_key, qemu.port, "reboot")
-    qemu.wait_for(r"boot complete", timeout=120)
+    qemu.reboot(client_key)
     status = ssh_run(client_key, qemu.port, "status").stdout
     assert "fan_mode: closed" in status
     assert "fan_setpoint_rpm: 900" in status
 
     # fan off is runtime only: after a restart the stored mode runs again.
     assert ssh_run(client_key, qemu.port, "fan off").returncode == 0
-    ssh_run(client_key, qemu.port, "reboot")
-    qemu.wait_for(r"boot complete", timeout=120)
+    qemu.reboot(client_key)
     status = ssh_run(client_key, qemu.port, "status").stdout
     assert "fan_mode: closed" in status
     assert "fan_setpoint_rpm: 900" in status

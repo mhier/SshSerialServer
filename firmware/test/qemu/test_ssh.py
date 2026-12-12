@@ -3,8 +3,16 @@ SPEC-012."""
 
 import re
 import subprocess
+from pathlib import Path
 
 from conftest import ssh_run  # noqa: F401
+
+
+def fingerprint_of(key: Path) -> str:
+    """SHA256 fingerprint of a keypair's public key (the keyring identity)."""
+    out = subprocess.run(["ssh-keygen", "-lf", str(key.with_suffix(".pub"))],
+                         capture_output=True, text=True, check=True).stdout
+    return out.split()[1]
 
 
 def test_ssh_auth(qemu, client_key):  # noqa: ARG001
@@ -59,7 +67,7 @@ def test_key_commands(qemu, client_key, tmp_path):  # noqa: ARG001
     previously used key (allowed) -> the original key is rejected afterwards.
     Covers REQ-004-05/06."""
     # The only key is the session key: both removals are refused.
-    own_fp = ssh_run(client_key, qemu.port, "hostkey fp").stdout.strip()
+    own_fp = fingerprint_of(client_key)
     result = ssh_run(client_key, qemu.port, "key list")
     assert own_fp in result.stdout
 
@@ -79,8 +87,7 @@ def test_key_commands(qemu, client_key, tmp_path):  # noqa: ARG001
     assert "added #" in added.stdout
 
     # From the second key's session, the first key can be removed.
-    fp1 = ssh_run(client_key, qemu.port, "hostkey fp").stdout.strip()
-    removed = ssh_run(extra, qemu.port, f"key remove {fp1}")
+    removed = ssh_run(extra, qemu.port, f"key remove {own_fp}")
     assert removed.returncode == 0, removed.stderr
 
     # The original key is rejected afterwards; the second key still works.

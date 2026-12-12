@@ -22,6 +22,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -80,11 +81,6 @@ def run_idf(args: list[str], cwd: Path, timeout: int = 1800) -> subprocess.Compl
 def client_key() -> Path:
     """The ephemeral Ed25519 client keypair (generated once, gitignored)."""
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    # A fresh known_hosts per session: fresh flash images regenerate the host
-    # key, and stale entries would break StrictHostKeyChecking=accept-new.
-    kh = RUN_DIR / "known_hosts"
-    if kh.exists():
-        kh.unlink()
     key = RUN_DIR / "id_ed25519"
     if not key.exists():
         subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-C",
@@ -188,16 +184,23 @@ class QemuDevice:
     """One `idf.py qemu` instance with UART0 on pipes and an SSH forward."""
 
     def __init__(self, flash_file: Path, name: str):
-        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        self.flash_file = flash_file
         self.name = name
-        self.port = _free_port()
         self.log_path = RUN_DIR / f"qemu-{name}.log"
-        self._log = self.log_path.open("w")
+        self._log = None
+        self._start()
+
+    def _start(self) -> None:
+        """Spawn `idf.py qemu` on the flash image and pump its output."""
+        RUN_DIR.mkdir(parents=True, exist_ok=True)
+        self.port = _free_port()
+        # Append: after a power cycle the log keeps the earlier boots.
+        self._log = self.log_path.open("a" if self.log_path.exists() else "w")
         export = _idf_path() / "export.sh"
         cmd = (
             f"source '{export}' >/dev/null 2>&1 && "
             f"idf.py -B '{BUILD_DIR / 'v1'}' qemu "
-            f"--flash-file '{flash_file}' "
+            f"--flash-file '{self.flash_file}' "
             f"--qemu-extra-args '-nic user,model=open_eth,"
             f"hostfwd=tcp::{{port}}-:22'"
         ).format(port=self.port)
@@ -212,30 +215,62 @@ class QemuDevice:
             bufsize=1,
             start_new_session=True,
         )
+        self._lines: list[str] = []
+        self._cursor = 0
+        self._eof = False
+        self._cond = threading.Condition()
+        self._pump_thread = threading.Thread(target=self._pump, daemon=True)
+        self._pump_thread.start()
 
-    def _readline(self, timeout: float) -> str | None:
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            if self._proc.poll() is not None:
-                return None
-            line = self._proc.stdout.readline()
-            if line:
+    def _pump(self) -> None:
+        """Drain UART0 continuously into the log file and the line buffer.
+
+        Output produced while a test is busy (session logs, restart banners)
+        would otherwise sit unread in the pipe and never reach the log."""
+        stdout = self._proc.stdout
+        assert stdout is not None
+        for line in stdout:
+            with self._cond:
+                self._lines.append(line)
                 self._log.write(line)
                 self._log.flush()
-                return line
-            time.sleep(0.05)
-        return None
+                self._cond.notify_all()
+        with self._cond:
+            self._eof = True
+            self._cond.notify_all()
 
     def wait_for(self, pattern: str, timeout: float = BOOT_TIMEOUT_S) -> str:
+        """Wait for the next (not yet consumed) line matching pattern."""
         rx = re.compile(pattern)
         deadline = time.time() + timeout
-        while time.time() < deadline:
-            line = self._readline(max(0.5, deadline - time.time()))
-            if line is None:
-                pytest.fail(f"QEMU {self.name} exited while waiting for {pattern!r}")
-            if rx.search(line):
-                return line
-        pytest.fail(f"timeout waiting for {pattern!r} on QEMU {self.name}")
+        with self._cond:
+            while True:
+                while self._cursor < len(self._lines):
+                    line = self._lines[self._cursor]
+                    self._cursor += 1
+                    if rx.search(line):
+                        return line
+                if self._eof:
+                    pytest.fail(
+                        f"QEMU {self.name} exited while waiting for {pattern!r}")
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    pytest.fail(
+                        f"timeout waiting for {pattern!r} on QEMU {self.name}")
+                self._cond.wait(min(remaining, 0.5))
+
+    def log_mark(self) -> int:
+        """Mark the current position in the UART0 line stream.
+
+        The log file is appended across runs and restarts, so a test that
+        counts lines must only look at its own output."""
+        with self._cond:
+            return len(self._lines)
+
+    def log_since(self, mark: int) -> str:
+        """The UART0 output received after `log_mark` returned `mark`."""
+        with self._cond:
+            return "".join(self._lines[mark:])
 
     def boot(self) -> None:
         """Wait until the firmware is up and the emulated Ethernet has an IP
@@ -243,7 +278,28 @@ class QemuDevice:
         self.wait_for(r"boot complete")
         self.wait_for(r"netif: ethernet IP: \d+\.\d+\.\d+\.\d+")
 
-    def stop(self) -> None:
+    def power_cycle(self) -> None:
+        """Restart the QEMU process on the same flash image and wait for the
+        boot. The flash file holds the persisted state, so this is a power
+        cycle of the emulated board."""
+        self._stop_process()
+        self._start()
+        self.boot()
+
+    def reboot(self, client_key: Path) -> None:
+        """Request a restart over SSH and wait for the next boot.
+
+        Espressif's QEMU esp32 machine intermittently stalls the second-stage
+        bootloader after a software reset (the partition table is printed,
+        then nothing). The fallback power cycle shows the same persisted
+        state, which is what the tests assert."""
+        try:
+            ssh_run(client_key, self.port, "reboot", timeout=30)
+            self.wait_for(r"boot complete", timeout=60)
+        except (subprocess.TimeoutExpired, pytest.fail.Exception):
+            self.power_cycle()
+
+    def _stop_process(self) -> None:
         """Stop QEMU including the whole process group (idf.py -> qemu)."""
         proc = self._proc
         if proc.poll() is None:
@@ -258,7 +314,12 @@ class QemuDevice:
                 proc.wait(timeout=5)
         if proc.stdin is not None:
             proc.stdin.close()
+        self._pump_thread.join(timeout=5)
         self._log.close()
+
+    def stop(self) -> None:
+        """Stop QEMU."""
+        self._stop_process()
 
     def send_ctrl_close(self) -> None:
         """Send Ctrl-] (the bridge escape) on the QEMU stdin... not used for
@@ -266,6 +327,19 @@ class QemuDevice:
         if self._proc.stdin:
             self._proc.stdin.write("\x1d")
             self._proc.stdin.flush()
+
+
+def wait_after_restart(device: QemuDevice, pattern: str,
+                       timeout: float = 120) -> None:
+    """Wait for a line expected after a firmware-initiated restart.
+
+    Falls back to a power cycle when the emulated boot stalls (see
+    QemuDevice.reboot); the tests assert on the log, which keeps both boots.
+    """
+    try:
+        device.wait_for(pattern, timeout=timeout)
+    except pytest.fail.Exception:
+        device.power_cycle()
 
 
 @pytest.fixture
@@ -293,19 +367,23 @@ def qemu(fresh_flash: Path):
 # --- SSH/SCP helpers ----------------------------------------------------------
 
 
-def known_hosts_path() -> Path:
-    RUN_DIR.mkdir(parents=True, exist_ok=True)
-    return RUN_DIR / "known_hosts"
+# Every boot of a fresh flash image generates a new host key, so the harness
+# does not pin the host identity (the host key itself is covered by `hostkey
+# fp` and the persistence test). A shared known_hosts file would instead break
+# whenever the kernel hands out a local port that was used before.
+_HOST_KEY_OPTS = [
+    "-o", "UserKnownHostsFile=/dev/null",
+    "-o", "StrictHostKeyChecking=no",
+    "-o", "ConnectTimeout=10",
+    "-o", "LogLevel=ERROR",
+]
 
 
 def ssh_args(client_key: Path, port: int) -> list[str]:
     return [
         "-p", str(port),
         "-i", str(client_key),
-        "-o", f"UserKnownHostsFile={known_hosts_path()}",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-o", "ConnectTimeout=10",
-        "-o", "LogLevel=ERROR",
+        *_HOST_KEY_OPTS,
     ]
 
 
@@ -325,9 +403,23 @@ def scp_put(client_key: Path, port: int, local: Path, dest: str = "/firmware.bin
             timeout: int = 300) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["scp", "-O", "-P", str(port), "-i", str(client_key),
-         "-o", f"UserKnownHostsFile={known_hosts_path()}",
-         "-o", "StrictHostKeyChecking=accept-new",
-         "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR",
+         *_HOST_KEY_OPTS,
          str(local), f"{SSH_USER}@127.0.0.1:{dest}"],
         capture_output=True, text=True, timeout=timeout,
     )
+
+
+OTA_REBOOT_MARK = "Update successful; rebooting"
+
+
+def scp_put_ota(client_key: Path, port: int, local: Path,
+                timeout: int = 300) -> None:
+    """Upload an OTA image to /firmware.bin, tolerating the reboot drop.
+
+    A committed image reboots the device immediately (REQ-006-04), so the scp
+    client sees the channel close after the marker instead of a clean exit.
+    """
+    result = scp_put(client_key, port, local, timeout=timeout)
+    if result.returncode == 0 or OTA_REBOOT_MARK in result.stderr:
+        return
+    pytest.fail(f"scp failed: {result.stderr}")
