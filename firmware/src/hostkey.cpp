@@ -8,8 +8,10 @@
  * WOLFSSH_FORMAT_ASN1, not as PEM: wolfSSH 1.4.20's PEM path calls
  * wc_CertPemToDer(PRIVATEKEY_TYPE), which the pinned wolfSSL 5.8.2 rejects
  * (it only accepts certificate types) - even the wolfSSH echoserver example
- * loads WOLFSSH_FORMAT_ASN1. Deviation reported in the implementation
- * notes; the file name and semantics (private key only) are unchanged. */
+ * loads WOLFSSH_FORMAT_ASN1. The DER includes the public key: wolfSSH signs
+ * the exchange hash with wc_ed25519_sign_msg(), which requires pubKeySet, and
+ * a private-only PKCS#8 leaves that unset. Keys stored in the earlier
+ * private-only form are re-encoded on load. */
 #include "hostkey.hpp"
 
 #include <cstring>
@@ -43,6 +45,7 @@ std::uint8_t s_key[kKeyMaxLen];
 std::size_t s_key_len = 0;
 std::uint8_t s_pub[kPubKeyLen] = {};
 bool s_persistent = false;
+bool s_resave = false;
 
 /* RAII wrapper for the wolfCrypt RNG (SPEC-000: C-library objects that
  * allocate internally are owned by a wrapper and created in exactly one
@@ -107,7 +110,7 @@ bool generate_key_pem()
             ESP_LOGE(TAG, "ed25519 public extraction failed");
             break;
         }
-        const int der_len = wc_Ed25519PrivateKeyToDer(&key, s_key, sizeof(s_key));
+        const int der_len = wc_Ed25519KeyToDer(&key, s_key, sizeof(s_key));
         if (der_len <= 0 || static_cast<std::size_t>(der_len) > sizeof(s_key)) {
             ESP_LOGE(TAG, "ed25519 DER export failed");
             break;
@@ -182,15 +185,21 @@ bool load_key()
     word32 idx = 0;
     const bool decoded =
         wc_Ed25519PrivateKeyDecode(s_key, &idx, &key, static_cast<word32>(total)) == 0;
-    if (decoded) {
-        extract_public(key);
-    }
-    wc_ed25519_free(&key);
     if (!decoded) {
+        wc_ed25519_free(&key);
         ESP_LOGE(TAG, "%s could not be decoded", kKeyPath);
         return false;
     }
-    s_key_len = total;
+    extract_public(key);
+    /* Re-encode with the public key: wolfSSH needs pubKeySet for signing.
+     * A private-only file from an older image is rewritten once. */
+    const int der_len = wc_Ed25519KeyToDer(&key, s_key, sizeof(s_key));
+    wc_ed25519_free(&key);
+    if (der_len <= 0) {
+        return false;
+    }
+    s_key_len = static_cast<std::size_t>(der_len);
+    s_resave = s_key_len != total;
     return true;
 }
 
@@ -201,6 +210,9 @@ esp_err_t hostkey_init(bool fs_mounted)
     s_persistent = fs_mounted;
     if (fs_mounted && load_key()) {
         ESP_LOGI(TAG, "host key loaded from %s", kKeyPath);
+        if (s_resave && !persist_key()) {
+            ESP_LOGW(TAG, "host key not rewritten in the current DER format");
+        }
         return ESP_OK;
     }
     if (!generate_key_pem()) {

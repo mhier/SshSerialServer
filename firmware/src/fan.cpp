@@ -393,6 +393,14 @@ FanLiveState fan_live_state()
     FanLiveState s = {};
     if (take_lock()) {
         s = s_live;
+#if !CONFIG_APP_FAN_ENABLE
+        /* No control task in this build: there is no live commanded duty, so
+         * report the stored open-loop setting (REQ-009-07); otherwise status
+         * would disagree with 'fan' and with the persisted value. */
+        if (s_setting.mode == FanMode::Open) {
+            s.duty_pct = s_setting.duty_pct;
+        }
+#endif
         give_lock();
     }
     return s;
