@@ -4,7 +4,7 @@
 **Synopsis:** generates, persists and serves the Ed25519 SSH host key from
 LittleFS and computes its OpenSSH-style SHA256 fingerprint.
 **Implements:** `REQ-003-02`, `NFR-000-01`, `NFR-000-11`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 

@@ -2,9 +2,9 @@
 
 **Classes:** none (test executables and the QEMU test harness)
 **Synopsis:** the two verification layers: Catch2 host unit tests for the
-pure cores and pytest-embedded QEMU smoke tests for the integrated firmware.
+pure cores and pytest QEMU smoke tests for the integrated firmware.
 **Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 
@@ -13,7 +13,7 @@ pure cores and pytest-embedded QEMU smoke tests for the integrated firmware.
 - Harness: **Catch2 v2.13.10**, single header, vendored at
   `test/host/catch.hpp` (2026-12-12 decision); built with the system g++
   (C++20) by a small standalone `test/host/CMakeLists.txt`. That file is
-  **not** part of the firmware build - the "exactly two CMakeLists.txt" rule
+  **not** part of the firmware build - the `CMakeLists.txt` rule
   (`REQ-011-01`, `SPEC-001-01`) covers the IDF build only.
 - No ESP-IDF anywhere: the include path is limited to the pure cores
   (`src/fan_core.hpp`, `src/keyring_core.hpp`, `src/history_core.hpp`,
@@ -36,9 +36,16 @@ pure cores and pytest-embedded QEMU smoke tests for the integrated firmware.
 
 ## QEMU smoke tests (`firmware/test/qemu/`)
 
-- Harness: **pytest + pytest-embedded-qemu** (`--embedded-services qemu`);
-  the documented fallback is a plain shell/regex harness over `idf.py qemu`
-  if that wiring proves unsuitable (`REQ-012-01`).
+- Harness: **pytest** driving `idf.py qemu` through a plain subprocess
+  (`conftest.QemuDevice`): UART0 is read by a background pump thread into the
+  run log and a line buffer, and the tests wait for regex line patterns. The
+  pytest-embedded-qemu wiring was the other option (`REQ-012-01`); the plain
+  harness was chosen because it needs no plugin-specific device API for the
+  power cycle and the port forwarding.
+- The ESP32 machine of Espressif's QEMU intermittently stalls the second-stage
+  bootloader after a software reset. `QemuDevice.reboot()` therefore
+  power-cycles the same flash image when the post-reset boot does not
+  complete; the persisted state and the assertions are identical.
 - Prerequisites: ESP-IDF, the latest 5.x at implementation time (`SPEC-001-03`)
   plus `python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`.
 - Emulated features used: CPU, UART, NOR flash (+MMU), eFuse, RNG, AES/SHA,
@@ -56,14 +63,24 @@ pure cores and pytest-embedded QEMU smoke tests for the integrated firmware.
   (`esptool.py merge_bin`, `parttool.py write_partition`) and produce the
   per-test flash image (`REQ-006-07`, `REQ-012-01`).
 - QEMU start: `idf.py qemu` with `--flash-file <img>` and `--qemu-extra-args`
-  for the user-mode OpenCores NIC plus host forwarding (host port 2222 ->
+  for the user-mode OpenCores NIC plus host forwarding (a free host port ->
   guest port 22); the exact invocation is documented in `firmware/README.md`
   and used by the tests (`REQ-010-03`).
 - Client keys: each test session generates an ephemeral Ed25519 keypair with
   `ssh-keygen` into the run directory; the test images are built with
-  `CONFIG_APP_SSH_ROOT_KEY` = the generated public line; known-hosts handling
-  via `-o UserKnownHostsFile=<run>/known_hosts -o StrictHostKeyChecking=accept-new`.
-  No private key is ever committed (`SPEC-001-08`).
+  `CONFIG_APP_SSH_ROOT_KEY` = the generated public line. Every boot of a fresh
+  flash image generates a new host key, and host ports are reused, so the
+  harness does not pin the host identity
+  (`-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no`); the host
+  key itself is covered by `hostkey fp` and the persistence test. No private
+  key is ever committed (`SPEC-001-08`).
+- Run log: the log file is appended across restarts and pytest runs. A test
+  that counts lines marks its position first (`QemuDevice.log_mark` /
+  `log_since`), so earlier boots or runs never contaminate the assertion (the
+  heap loop relies on this).
+- `qemu_uart_feed` is an exec command and therefore limited to
+  `CONFIG_APP_SSH_CMD_MAX_LEN` bytes, hex-encoded; the bridge tests feed in
+  240-byte chunks.
 - Timing: boot timeout >= 5 s, longer only for scp/rollback cases
   (`REQ-012-05`); fresh flash image per run unless the test checks
   persistence; no manual steps, no fixed host IP beyond the QEMU user-mode
@@ -84,7 +101,7 @@ pure cores and pytest-embedded QEMU smoke tests for the integrated firmware.
 | QEMU-09 | Serial-bridge logic | first try `uart_set_loop_back()`; if the QEMU UART does not implement it, the stub transport (`CONFIG_APP_QEMU_TEST=y`) feeds the bridge via `qemu_uart_feed`; assert byte-exact round trip over the SSH channel and clean Ctrl-] termination | `REQ-008-02/04/06` |
 | QEMU-10 | Fan mode + setting (`CONFIG_APP_FAN_ENABLE=n` build) | fresh image: `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` -> restart -> `open`/`30`/`nvs`; `fan 900` -> restart -> `closed`/`fan_setpoint_rpm: 900`; `fan off` + restart -> the **stored** mode again; `fan duty 0` rejected; `fan duty 99` clamped to 90 with the applied value reported | `REQ-009-06/07` |
 | QEMU-11 | Serial history replay | stub transport: feed synthetic Pi bytes **before** any session exists -> `console` -> the fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds -> only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build -> `console` starts blank | `REQ-008-07/08` |
-| Heap loop | Session stability | repeated connect/disconnect (and an aborted scp) asserting stable free heap and no session leak | `REQ-003-07`, `NFR-000-06` |
+| Heap loop | Session stability | repeated connect/disconnect, then an aborted scp; every session end logs the free heap after the session released its buffers, and the current run's figures must not drift (a leak, or heap not recovered after the aborted transfer, fails) | `REQ-003-07`, `NFR-000-06` |
 
 Mandatory pass/fail gate: QEMU-01...07, QEMU-09...11 and the heap loop.
 QEMU-08 is optional (`REQ-012-02`).

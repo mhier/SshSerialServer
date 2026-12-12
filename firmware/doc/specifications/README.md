@@ -4,8 +4,9 @@ Derived design for the requirements in `../requirements/`. Each specification
 references the requirement IDs it implements; the requirements stay
 behaviour-level, the concrete design lives here. Finalised 2026-12-12 after
 the design interview (decisions recorded in the documents and in the
-requirements); status `Not Started` means nothing is implemented yet - the
-implementation session follows these specs.
+requirements); status `Implemented` means the design is built and covered by
+the automated tests of `SPEC-012`, `Not Started` means the design is still
+waiting for its implementation session.
 
 | Spec | Implements | Content |
 |---|---|---|

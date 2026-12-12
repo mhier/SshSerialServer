@@ -5,7 +5,7 @@
 OpenSSH-line validation, SHA256 fingerprints and the session-key lockout
 invariant.
 **Implements:** `REQ-004-01` ... `REQ-004-07`, `NFR-000-03`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 

@@ -5,7 +5,7 @@
 OpenCores Ethernet for QEMU) exposing one ready/socket contract to the SSH
 server.
 **Implements:** `REQ-010-01` ... `REQ-010-06`, `NFR-000-09`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 

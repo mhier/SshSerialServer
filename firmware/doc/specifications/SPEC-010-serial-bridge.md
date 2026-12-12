@@ -5,7 +5,7 @@
 and a forwarding path, plus the `console` bridge loop with replay and
 client-direction escape.
 **Implements:** `REQ-008-01` ... `REQ-008-08`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 

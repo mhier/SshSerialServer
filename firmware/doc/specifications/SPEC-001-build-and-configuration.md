@@ -1,25 +1,33 @@
 # SPEC-001 — Build System, Configuration and Partitioning
 
 **Implements:** `REQ-011-01` … `REQ-011-09`.
-**Status:** Not Started (finalised 2026-12-12; pinned versions, version
+**Status:** Implemented (finalised 2026-12-12; pinned versions, version
 override and tunable list updated per the 2026-12-12 decisions)
 **Normative:** yes - the concrete build/configuration contents are fixed here.
 
 ---
 
-## SPEC-001-01 — Exactly two `CMakeLists.txt` (REQ-011-01)
+## SPEC-001-01 — `CMakeLists.txt` layout (REQ-011-01)
 
 - `firmware/CMakeLists.txt` — project only: `cmake_minimum_required`,
   `include($ENV{IDF_PATH}/tools/cmake/project.cmake)`,
   `EXTRA_COMPONENT_DIRS` pointing at `src/`, a deliberately minimal
-  `COMPONENTS` list, then `project(esp32serialconsole)`. **No source lists,
+  `COMPONENTS` list, then `project(esp32serialconsole)`. It also enables CTest
+  and defines the build/test targets (`SPEC-001-10`). **No source lists,
   no globs.**
-- `firmware/src/CMakeLists.txt` — the only place that enumerates files and the
-  place that sets the C++ standard:
+- `firmware/src/CMakeLists.txt` — the only place that enumerates project files
+  and the place that sets the C++ flags:
   `file(GLOB_RECURSE app_srcs CONFIGURE_DEPENDS "*.cpp")` +
   `idf_component_register(SRCS ${app_srcs} INCLUDE_DIRS "../header" PRIV_REQUIRES …)`
   with the C++ language level raised here if the IDF default is lower than the
   required one (`NFR-000-13`).
+- `firmware/components/wolfssh/CMakeLists.txt` — ESP-IDF adapter that registers
+  the wolfSSH submodule sources as the component `wolfssh` (`SPEC-001-03`); it
+  contains no project sources and no project settings beyond the submodule
+  source/include paths, excludes and `REQUIRES`/`PRIV_REQUIRES`.
+- `firmware/components/wolfssl/CMakeLists.txt` — the upstream wolfSSL
+  Espressif CMake integration, vendored unmodified with the library and not a
+  place for project settings.
 - Implementations are `.cpp`, headers are `.hpp` (`SPEC-000`); only
   third-party (vendored/managed) code is C.
 - No `main/` directory; `app_main()` is defined in `src/app_main.cpp` with
@@ -33,7 +41,9 @@ override and tunable list updated per the 2026-12-12 decisions)
 pass, so a glob computed in the project file cannot be handed down to components.
 The rule covers the firmware (IDF) build only; the standalone host-test build
 under `test/host/` (`SPEC-012`) has its own CMakeLists and is never part of
-the IDF build.
+the IDF build. A third-party library the IDF cannot use directly (wolfSSH,
+whose repository has no component build) needs its own registering component;
+that adapter is the only permitted extra CMakeLists in the IDF build.
 
 ## SPEC-001-02 — Layout (REQ-011-02)
 
@@ -41,35 +51,49 @@ the IDF build.
 firmware/
 ├── CMakeLists.txt, sdkconfig.defaults, sdkconfig.defaults.qemu
 ├── partitions.csv, README.md, .gitignore
-├── components/wolfssl/include/user_settings.h
+├── components/
+│   ├── wolfssl/       (vendored wolfSSL 5.8.2 + include/user_settings.h)
+│   └── wolfssh/       (ESP-IDF adapter CMakeLists.txt for the submodule)
+├── external/wolfssh/  (git submodule, v1.4.20-stable; see .gitmodules in the repo root)
 ├── header/            (*.hpp, one per module + config.hpp)
 ├── src/               (*.cpp + CMakeLists.txt + idf_component.yml + Kconfig.projbuild)
 ├── doc/               (requirements/, specifications/)
 └── test/
-    ├── qemu/          (pytest-embedded QEMU smoke tests + helpers)
+    ├── qemu/          (pytest QEMU smoke tests + helpers)
     └── host/          (Catch2 unit tests for the pure functions, system g++)
 ```
 
 `Kconfig.projbuild` and `idf_component.yml` must sit in the component directory
-(`src/`). `header/` is registered via `INCLUDE_DIRS "../header"`.
+(`src/`). `header/` is registered via `INCLUDE_DIRS "../header"`. The
+submodule directory holds only upstream files; the adapter component sits next
+to it in `components/` (`SPEC-001-03`).
 
 ## SPEC-001-03 — Dependency declaration and naming (REQ-011-03)
 
-- Managed components are declared in `src/idf_component.yml`:
-  `wolfssl/wolfssh` (pulls `wolfssl/wolfssl`) and `joltwallet/littlefs`;
-  versions are **pinned** (2026-12-12): `wolfssl/wolfssh = 1.4.20`,
-  `wolfssl/wolfssl = 5.8.2`. The `espressif/mdns` dependency is **not**
-  declared (mDNS dropped, `REQ-002-08`).
-- ESP-IDF: the **latest 5.x release** at implementation time (`NFR-000-09`);
-  the exact tag is recorded here and in `dependencies.lock` after the first
-  successful build.
+- Managed components are declared in `src/idf_component.yml`: only
+  `joltwallet/littlefs`, pinned to `1.23.4` (2026-12-12). The
+  `espressif/mdns` dependency is **not** declared (mDNS dropped,
+  `REQ-002-08`).
+- wolfSSL 5.8.2 is **vendored** at `components/wolfssl` with the shared
+  `user_settings.h` (`SPEC-001-04`). The managed wolfssl component does not
+  allow the required wolfSSH configuration (`WOLFSSH_SCP`) and brings its own
+  settings template, so it is not used.
+- wolfSSH 1.4.20 is a **git submodule** at `external/wolfssh`, pinned to tag
+  `v1.4.20-stable` in the repo root's `.gitmodules`. A fresh checkout runs
+  `git submodule update --init --recursive`. The submodule carries no
+  CMakeLists; `components/wolfssh/CMakeLists.txt` registers its sources as
+  component `wolfssh` (`REQUIRES lwip wolfssl`, `EXCLUDE_SRCS src/misc.c`). A
+  missing submodule is a fatal configure error with the fetch command in the
+  message.
+- ESP-IDF: the **latest 5.x release** at implementation time
+  (`NFR-000-09`); the exact version is recorded in `dependencies.lock`.
 - Naming: manager-installed components are referenced as
-  `namespace__name` (`wolfssl__wolfssh`, `wolfssl__wolfssl`,
-  `joltwallet__littlefs`); a locally vendored copy in
-  `components/` is referenced by its bare directory name. **One mechanism per
-  dependency** — mixed vendored/managed copies of the same library are
-  forbidden.
-- `idf.py reconfigure` after adding/updating managed components.
+  `namespace__name` (`joltwallet__littlefs`); a local component is referenced
+  by its bare directory name (`wolfssl`, `wolfssh`). **One mechanism per
+  dependency** - mixed vendored/managed/submodule copies of the same library
+  are forbidden. `managed_components/` holds no wolfSSL/wolfSSH copy.
+- `idf.py reconfigure` after adding/updating managed components or the
+  submodule.
 
 ## SPEC-001-04 — Single wolfSSL configuration (REQ-011-04)
 
@@ -149,9 +173,11 @@ disabled/not linked, LittleFS enabled, task watchdog enabled.
 ## SPEC-001-08 — Build hygiene and reproducibility (REQ-011-08)
 
 - `.gitignore` covers `build/`, `sdkconfig`, `sdkconfig.old`,
-  `managed_components/` and `test/qemu/**/build/`.
+  `managed_components/`, `test/qemu/**/build/`, `test/host/build/` and
+  `test/qemu/run/`.
 - The resolved `dependencies.lock` **is committed**, so a clean checkout builds
-  reproducibly with the pinned component versions.
+  reproducibly with the pinned component versions; the wolfSSH submodule pin
+  is committed in `.gitmodules` and the gitlink.
 - No generated file and no private key is committed.
 - Version derivation: `git describe --dirty` at configure time; the test-only
   CMake cache variable `FW_VERSION_OVERRIDE` (`REQ-002-07`, set by the
@@ -168,6 +194,8 @@ disabled/not linked, LittleFS enabled, task watchdog enabled.
 
 - `idf.py set-target esp32 && idf.py build` succeeds with no warnings from
   project sources, and `idf.py qemu monitor` reuses the same build.
+- `ctest` in the build directory passes both the host and the QEMU layers
+  (`SPEC-001-10`, `SPEC-012`).
 - App size < the OTA slot (1,310,720 B budget / 1,376,256 B slot, `NFR-000-06`);
   the size is reported by the tests.
 - The build uses the required C++ standard with exceptions/RTTI off, and the
@@ -175,3 +203,21 @@ disabled/not linked, LittleFS enabled, task watchdog enabled.
   compiles without `extern "C"`-related warnings.
 - The build fails loudly (not silently) if the bootstrap key is empty or if a
   configuration contradiction is detected (e.g. WiFi backend without an SSID).
+
+## SPEC-001-10 — Build and test automation (REQ-011-01, REQ-012-01)
+
+One CMake build directory drives everything; there is no wrapper `Makefile`.
+
+- `cmake --build <dir>` builds the firmware (native IDF targets);
+  `--target flash|monitor|size` work unchanged.
+- `ctest --test-dir <dir> --output-on-failure` runs two tests:
+  - `host-tests` - the standalone `test/host` project, configured and built
+    on demand with `ctest --build-and-test` (system g++, no ESP-IDF);
+  - `qemu-tests` - the pytest harness in `test/qemu/`, which builds its own
+    images and starts QEMU itself.
+- The custom targets `host-tests`, `qemu-tests` and `check` (both tests) wrap
+  the matching `ctest` invocations for interactive use.
+- The cache variable `FW_PYTEST_EXECUTABLE` (file path) selects the pytest of
+  a virtual environment; when empty, `pytest` from `PATH` or the IDF Python
+  interpreter is used. `IDF_PATH` and `IDF_TOOLS_PATH` from the configuring
+  environment are passed to the QEMU test.

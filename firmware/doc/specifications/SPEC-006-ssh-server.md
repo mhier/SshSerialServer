@@ -5,7 +5,7 @@
 authentication against the keyring, channel-request routing (shell/exec/scp/
 subsystem/pty) and leak-free per-session cleanup.
 **Implements:** `REQ-003-01` ... `REQ-003-07`, `REQ-010-05`, `REQ-005-01`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 
@@ -63,10 +63,13 @@ No other API: the module is a self-contained task.
   - unknown: answered with failure, never left hanging (want-reply semantics
     honoured).
 
-- `session_cleanup()` - RAII release of session, context and socket; logs
-  `session closed (<reason>), free heap: <n>` (the heap figure feeds the
-  `REQ-003-07` stability check); on a bridge session it releases the bridge
-  first (SPEC-010) and never flushes UART2.
+- `session_cleanup()` - RAII release of session, context and socket; on a
+  bridge session it releases the bridge first (SPEC-010) and never flushes
+  UART2. The accept loop logs `session closed (<reason>), free heap: <n>`
+  **after** the guards released the buffers, so the heap figure is comparable
+  across sessions (the `REQ-003-07` stability check). A `reboot` request is
+  executed there as well, after the reply, the exit status and the channel
+  close are on the wire (SPEC-007).
 
 ## Implementation
 

@@ -4,7 +4,7 @@
 **Synopsis:** LEDC PWM drive, PCNT tacho, pure PI closed loop, soft start,
 stall handling and the NVS-persisted mode/setting.
 **Implements:** `REQ-009-01` ... `REQ-009-08`, `NFR-000-05`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 

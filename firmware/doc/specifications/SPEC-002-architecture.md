@@ -5,7 +5,7 @@
 runtime life cycle, task model, concurrency model and external protocols.
 **Implements:** `NFR-000-08`, `NFR-000-09` (module structure and portability);
 design reference for all module specs.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 

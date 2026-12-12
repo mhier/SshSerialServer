@@ -4,7 +4,7 @@
 **Synopsis:** non-blocking RPi power-button / BOOT_SEL sequences, implemented
 as power cycles in a dedicated task stepping a pure state machine.
 **Implements:** `REQ-007-01` ... `REQ-007-07`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 

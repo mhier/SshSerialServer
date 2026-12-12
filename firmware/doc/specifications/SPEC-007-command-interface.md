@@ -5,7 +5,7 @@
 text; this document is the authoritative command/protocol reference.
 **Implements:** `REQ-005-01` ... `REQ-005-07`, command surfaces of `REQ-004-05`,
 `REQ-009-06`, `REQ-003-02`.
-**Status:** Not Started (finalised 2026-12-12)
+**Status:** Implemented (finalised 2026-12-12)
 
 ---
 
@@ -65,7 +65,7 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 | `key clear yes` | mandatory `yes` | remove all except the session key | 0 / non-zero | SPEC-005 |
 | `hostkey fp` | none | print the host-key SHA256 fingerprint (`REQ-003-02`) | 0 | SPEC-004 |
 | `hostkey regen` | none | rotate the host key, warn about `known_hosts` | 0 | SPEC-004 |
-| `reboot` | none | reply, then `esp_restart()` | n/a | SPEC-002 |
+| `reboot` | none | reply, close the channel with status 0, then the SSH task calls `esp_restart()` once the session is released | 0 | SPEC-002, SPEC-006 |
 | `exit` / `quit` | none | no-op, close cleanly with 0 (`REQ-005-01`) | 0 | - |
 | `help` / `?` / empty | none | the help text (`REQ-005-01`, `REQ-005-06`) | 0 | below |
 | `qemu_uart_feed <hex>` | hex bytes | QEMU-test-only stub transport feed (SPEC-010); compiled only under `CONFIG_APP_QEMU_TEST`, active state logged loudly at boot (`REQ-010-06`) | 0 | SPEC-010 |
