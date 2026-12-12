@@ -1,0 +1,3 @@
+[submodule "firmware/external/wolfssh"]
+	path = firmware/external/wolfssh
+	url = https://github.com/wolfSSL/wolfSSH.git

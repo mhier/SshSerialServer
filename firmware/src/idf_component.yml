@@ -1,10 +1,9 @@
 dependencies:
   idf: ">=5.5,<6"
-  # wolfSSH is managed and pinned. wolfSSL is NOT declared here: it is
-  # vendored at components/wolfssl (version 5.8.2) because the managed
-  # wolfssl component forbids a project components/wolfssl directory (its own
-  # CMakeLists errors out when both exist) and its Kconfig-driven template
-  # cannot enable WOLFSSH_SCP. One mechanism per dependency: managed wolfssh,
-  # vendored wolfssl (SPEC-001-03).
-  wolfssl/wolfssh: "1.4.20"
+  # The crypto and SSH libraries are NOT declared here: wolfSSL is vendored
+  # at components/wolfssl (5.8.2) and wolfSSH is the git submodule at
+  # external/wolfssh (v1.4.20-stable, wrapped by components/wolfssh). Both
+  # need the shared user_settings.h, which the managed wolfssl component
+  # forbids, and WOLFSSH_SCP cannot be enabled through its Kconfig template
+  # (SPEC-001-03). Only non-wolfSSL dependencies are managed.
   joltwallet/littlefs: "1.23.4"

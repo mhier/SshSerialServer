@@ -29,7 +29,7 @@ idf_component_register(
         esp_timer
         esp_partition
         lwip
-        wolfssl__wolfssh
+        wolfssh
         wolfssl
         joltwallet__littlefs
 )
