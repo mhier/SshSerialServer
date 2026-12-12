@@ -50,7 +50,7 @@ layout* below). Schematic and layout are **in sync**: both carry the same **36 p
 | J6 | `RPI_CONSOLE` | JST XH 1×03 (`B3B-XH-A`, 2.5 mm) | 1=`RPI_TX`→IO16, 2=GND, 3=`RPI_RX`→IO17 |
 | J7 | `RPI_PWR_BTN` | Molex KK 1×02 (`AE-6410-02A`, 2.54 mm) | open-collector power-button output (Q3 collector) / GND |
 | J8 | `RPI_BOOT_SEL` | JST XH 1×02 (`B2B-XH-A`, 2.5 mm) | boot-select strap: IO27 via R9 2.7k / GND |
-| J9 | `EXT` | 1×06 pin header | 1=+3.3 V, 2–5=`EXT1–EXT4` (IO32/33/34/35, **direct**), 6=GND — **DNP**, fitted on the **front** side |
+| J9 | `EXT` | 1×06 pin header | 1=+3.3 V, 2–5=`EXT1–EXT4` (IO32/33/25/23, **direct**), 6=GND — **DNP**, fitted on the **front** side |
 
 ### J1 programming header pin order
 
@@ -95,7 +95,7 @@ header.
 Beyond the console UART the board exposes three headers (J7/J8/J9) that let the ESP32
 interact with, or stand in for, the single-board computer's control signals. J7 and J8
 are series-protected (R8 / R9 2.7 kΩ); **J9 `EXT` is not** — its
-four GPIOs run straight from the connector to IO32–IO35 (see the risk note below).
+four GPIOs run straight from the connector to IO32/33/25/23 (see the risk note below).
 
 | Ref | Value | Pins | Function |
 |---|---|---|---|
@@ -103,13 +103,13 @@ four GPIOs run straight from the connector to IO32–IO35 (see the risk note bel
 | J8 | `RPI_BOOT_SEL` | 1 = R9 2.7k → `RPI_BOOT_SEL` (IO27), 2 = GND | boot-select strap/jumper; fitting the jumper pulls IO27 low. |
 | J9 | `EXT` | 1 = +3.3 V, 2–5 = `EXT1…EXT4`, 6 = GND | four GPIOs wired **directly** — no series resistor. **DNP** (not fitted). |
 
-`EXT1–EXT4` map to U1 pins 8/9/6/7 = **IO32 / IO33 / IO34 / IO35** (all input-capable;
-IO34/IO35 are input-only).
+`EXT1–EXT4` map to U1 pins 8/9/10/37 = **IO32 / IO33 / IO25 / IO23** (all bidirectional;
+IO32/IO33 are ADC1 + touch, IO25 is DAC1).
 
 **Accepted risk — `EXT1…EXT4` are unprotected.** `R10–R13` were removed deliberately, so
-nothing limits the current into IO32–IO35 any more. Anything above 3.3 V, or ESD, on this
-header reaches the module directly: the ESP32's own clamp diodes have to absorb it, and
-IO34/IO35 are input-only pins with no alternative function. Consequences: only 3.3 V logic
+nothing limits the current into IO32/33/25/23 any more. Anything above 3.3 V, or ESD, on this
+header reaches the module directly: the ESP32's own clamp diodes have to absorb it.
+Consequences: only 3.3 V logic
 on J9, no 5 V signals, no long unshielded cables, and use a ground-referenced supply. If
 the protection is wanted back, R10–R13 (2.7 kΩ, 1206) must be re-added to **both** the
 schematic and the layout. `J9` itself is **DNP** — it is not fitted by default.
@@ -418,7 +418,7 @@ These are **deliberate** choices, not oversight:
    see the solder-coating note above for why tinning the whole pour can backfire.
 10. **Raspberry-Pi expansion is only partly series-protected.** J7/J8 (IO26, IO27) sit
     behind 2.7 kΩ (R8 / R9) and the open-collector power-button output (Q3 on J7) relies
-    on the SBC's pull-up. **J9 `EXT1–EXT4` (IO32–IO35) are unprotected**: `R10–R13` were
+    on the SBC's pull-up. **J9 `EXT1–EXT4` (IO32/33/25/23) are unprotected**: `R10–R13` were
     removed on purpose — see the accepted-risk note in the expansion section.
 11. **`J9` (`EXT`) is mounted on the front side** while every other through-hole part is
     on the back: it stays clear of the bottom-side assembly and is easy to probe.
