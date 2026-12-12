@@ -18,11 +18,10 @@
 7. UART2 history reader start, gated by `CONFIG_APP_RPI_HISTORY_ENABLE` (see
    `REQ-008-08`) — this begins capturing Pi output immediately, before any
    session exists.
-8. mDNS announcement of `<hostname>.local`.
-9. Rollback grace timer / health marking (see REQ-002-05).
+8. Rollback grace timer / health marking (see REQ-002-05).
 
 Failures of steps 1–5 are fatal and are logged with the ESP-IDF error name;
-steps 6–8 log a warning and continue (the SSH server must stay reachable).
+steps 6–7 log a warning and continue (the SSH server must stay reachable).
 
 **Verification:** QEMU test 1 (boot smoke).
 
@@ -96,8 +95,11 @@ new connection within the socket timeout.
 ## REQ-002-07 — Versioning (Must)
 
 The firmware exposes a single version string, taken from `git describe --dirty`
-at build time (there is **no** Kconfig fallback string — the build fails if the
-string cannot be derived). It is:
+at build time. There is **no** Kconfig fallback string: the build fails if no
+version can be derived. The single exception is the test-only CMake cache
+variable `FW_VERSION_OVERRIDE` (2026-12-12 decision), which the QEMU test
+helper sets to build a second, distinct image (`REQ-012-01`); it is never set
+for shipped builds. The version is:
 
 - printed at boot,
 - shown in the interactive banner and in `status`,
@@ -106,11 +108,14 @@ string cannot be derived). It is:
 
 **Verification:** QEMU tests 5 and 7 read the version string from the console.
 
-## REQ-002-08 — Hostname and mDNS (Should)
+## REQ-002-08 — Hostname and addressing (Should)
 
-- `<hostname>` is a Kconfig option (default `esp32serialconsole`).
-- mDNS publishes `<hostname>.local` so `ssh console@<hostname>.local` works
-  without knowing the IP. mDNS failure is non-fatal.
-
-**Note:** mDNS resolution is not exercised in QEMU (user-mode networking plus
-mDNS is out of scope); tests use the emulated IP address.
+- `<hostname>` is a Kconfig option (default `esp32serialconsole`). It is used
+  in the banner and `status`, and sent as the DHCP client hostname so the
+  network's DHCP server can map the device.
+- Addressing uses the local network: a DHCP reservation for the device plus a
+  DNS record on the operator's DNS server (e.g. a pihole A record), or the raw
+  IP address, which is logged at boot and reported in `status`.
+- **mDNS is deliberately not used** (2026-12-12 decision): the deployment runs
+  a DNS server (pihole), and dropping mDNS removes a component and a boot step.
+  The `espressif/mdns` dependency is not declared.

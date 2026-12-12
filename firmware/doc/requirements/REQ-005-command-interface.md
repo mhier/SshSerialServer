@@ -119,7 +119,7 @@ document set refers to a menu entry.
 `status` reports at least:
 
 - `version`, `build`, `uptime_s`, `reset_reason`,
-- `net_backend`, `ip`, `hostname`, `mdns`, and `rssi` (WiFi) or `eth_link`
+- `net_backend`, `ip`, `hostname`, and `rssi` (WiFi) or `eth_link`
   (QEMU/Ethernet),
 - `fan_mode` (`open`/`closed`), `fan_state` (`running`/`off`/`stall`),
   `fan_duty_pct` (commanded duty; in open loop this is the fixed duty),

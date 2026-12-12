@@ -1,13 +1,24 @@
-# Specifications index — ESP32SerialConsole firmware
+# Specifications index - ESP32SerialConsole firmware
 
 Derived design for the requirements in `../requirements/`. Each specification
 references the requirement IDs it implements; the requirements stay
-behaviour-level, the concrete design lives here.
+behaviour-level, the concrete design lives here. Finalised 2026-12-12 after
+the design interview (decisions recorded in the documents and in the
+requirements); status `Not Started` means nothing is implemented yet - the
+implementation session follows these specs.
 
 | Spec | Implements | Content |
 |---|---|---|
-| [SPEC-000](SPEC-000-coding-standard.md) | `NFR-000-13`, `NFR-000-08` | coding standard: modern C++, static-storage/heap policy, RAII wrappers, static tasks, interface/failure conventions, style, grep acceptance check |
-| [SPEC-001](SPEC-001-build-and-configuration.md) | `REQ-011-01` … `REQ-011-09` | build system: the two `CMakeLists.txt`, directory layout, dependency pinning, single `user_settings.h`, full Kconfig option list, partition table, `sdkconfig.defaults`, build hygiene |
-
-Planned (not yet written): module/interface specs (`SPEC-002+`), the
-protocol/command reference, and the test-plan detail referenced from `REQ-012`.
+| [SPEC-000](SPEC-000-coding-standard.md) | `NFR-000-13`, `NFR-000-08` | coding standard: modern C++, static-storage/heap policy, RAII wrappers, static tasks, interface/failure conventions, style, grep acceptance check; scope note exempts host test code |
+| [SPEC-001](SPEC-001-build-and-configuration.md) | `REQ-011-01` ... `REQ-011-09` | build system: the two `CMakeLists.txt`, directory layout (incl. `test/host/`), pinned dependencies (`wolfssl/wolfssh = 1.4.20`, `wolfssl/wolfssl = 5.8.2`, latest ESP-IDF 5.x), single `user_settings.h`, full Kconfig option list, partition table, `sdkconfig.defaults`, `FW_VERSION_OVERRIDE`, build hygiene |
+| [SPEC-002](SPEC-002-architecture.md) | `NFR-000-08`, `NFR-000-09` | architecture: module map, design decisions D1-D13 with justifications, boot/session life cycle, task model, shared state and concurrency, external protocols, static memory budget |
+| [SPEC-003](SPEC-003-netif.md) | `REQ-010` | netif: Wi-Fi STA / QEMU OpenCores Ethernet backends behind one ready/socket contract |
+| [SPEC-004](SPEC-004-hostkey.md) | `REQ-003-02` | hostkey: Ed25519 host key generation, LittleFS persistence, fingerprint, regen |
+| [SPEC-005](SPEC-005-keyring.md) | `REQ-004` | keyring: flat key model, seed import, NVS store, validation, fingerprints, lockout invariant, pure parsing core |
+| [SPEC-006](SPEC-006-ssh-server.md) | `REQ-003` | ssh_server: wolfSSH accept loop, public-key-only auth, channel-request routing, leak-free sessions |
+| [SPEC-007](SPEC-007-command-interface.md) | `REQ-005` | command interface: the complete command/protocol reference, parser rules, `status` fields, generated help text |
+| [SPEC-008](SPEC-008-ota-update.md) | `REQ-006`, `REQ-002-05` | ota_update + ota_scp_sink: streaming scp into the inactive slot, validation, commit/abort, health marking |
+| [SPEC-009](SPEC-009-rpi-control.md) | `REQ-007` | rpi_control: power-cycle `restart`/`recovery` sequences, pure state machine in a dedicated task |
+| [SPEC-010](SPEC-010-serial-bridge.md) | `REQ-008` | serial_bridge: single-owner UART2 reader, history ring, console bridge with replay and client-direction escape |
+| [SPEC-011](SPEC-011-fan-control.md) | `REQ-009` | fan: LEDC/PCNT, pure PI loop, soft start, stall handling, persisted two-mode setting, pure control core |
+| [SPEC-012](SPEC-012-test-plan.md) | `REQ-012` | test plan: Catch2 host unit tests for the pure cores, QEMU smoke tests QEMU-01...11 + heap loop, traceability |

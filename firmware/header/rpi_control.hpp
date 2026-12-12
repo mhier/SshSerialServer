@@ -1,0 +1,48 @@
+/* rpi_control.hpp - Raspberry Pi power control (SPEC-009, module
+ * "rpi_control").
+ *
+ * Non-blocking RPi power-button / BOOT_SEL sequences as power cycles
+ * (2026-12-12 decision, REQ-007-02/03): hard power-off, wait, power-on. They
+ * run in a dedicated low-priority task stepping a pure state machine
+ * (src/rpi_seq.hpp) at 10 ms, so the SSH task stays watchdog-fed and
+ * disconnect-aware while a sequence runs (REQ-007-04). The safe GPIO states
+ * are driven before any other board function is initialised (REQ-007-01). */
+#pragma once
+
+#include <cstdint>
+#include <optional>
+
+#include "esp_err.h"
+
+/* Value type into the static sequence slot (no heap). The handle is an
+ * opaque token: the SSH task polls done()/timed_out() in a 10 ms loop while
+ * feeding the watchdog and checking the channel EOF (REQ-007-04). */
+class SequenceHandle {
+public:
+    /* True once the sequence finished (GPIOs back at safe states). */
+    bool done() const;
+    /* True once the sequence exceeded its bounded maximum duration and was
+     * force-stopped. */
+    bool timed_out() const;
+
+    SequenceHandle() = default;
+
+private:
+    friend std::optional<SequenceHandle> rpi_restart();
+    friend std::optional<SequenceHandle> rpi_recovery();
+    explicit SequenceHandle(std::uint8_t slot) : slot_(slot) {}
+    std::uint8_t slot_ = 0;
+};
+
+/* Drive RPI_PWR low (button released) and RPI_BOOT_SEL high (released;
+ * asserted = low), then create the task. Runs before any other board function
+ * (REQ-007-01). */
+esp_err_t rpi_control_init();
+
+/* Request the restart sequence (power cycle, REQ-007-02); empty if one is
+ * already running (only one sequence at a time). */
+std::optional<SequenceHandle> rpi_restart();
+
+/* Request the recovery-boot sequence (BOOT_SEL asserted while powering on,
+ * REQ-007-03); empty if one is already running. */
+std::optional<SequenceHandle> rpi_recovery();

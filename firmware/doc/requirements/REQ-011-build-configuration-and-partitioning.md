@@ -30,7 +30,7 @@ Sources in `firmware/src/` (`.cpp`), all public headers in `firmware/header/`
 
 ## REQ-011-03 — Dependency declaration and naming (Must)
 
-Managed components (wolfSSH + wolfSSL, mDNS, LittleFS) are declared in
+Managed components (wolfSSH + wolfSSL, LittleFS) are declared in
 `src/idf_component.yml` with **pinned** versions, and **one mechanism per
 dependency** (no vendored *and* managed copy of the same library). Naming and
 the exact validated versions: `SPEC-001-03`.

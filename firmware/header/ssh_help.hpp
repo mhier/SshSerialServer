@@ -1,0 +1,23 @@
+/* ssh_help.hpp - banner and generated help text (SPEC-007, module "ssh_help").
+ *
+ * The single help text (REQ-005-01/06) is generated from the same command
+ * table that drives dispatch, so help cannot drift from the command set. */
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+
+#include "util.hpp"
+
+/* Everything the help text needs about the current device/session. */
+struct HelpContext {
+    std::string_view hostname;
+    std::string_view version;
+    std::string_view ip; /* may be empty while no address is held */
+    std::uint16_t port;
+    std::string_view user;
+};
+
+/* Render banner + help text + the exact scp line for the current
+ * port/user/hostname + the host-key verification hint (REQ-005-06). */
+void ssh_help_render(util::SshChannel &ch, const HelpContext &ctx);

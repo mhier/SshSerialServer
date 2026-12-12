@@ -1,0 +1,259 @@
+/* ssh_commands_core.cpp - implementation of the pure command parser
+ * (ssh_commands_core.hpp). Host-tested (SPEC-012); no ESP-IDF. */
+#include "ssh_commands_core.hpp"
+
+#include "util.hpp"
+
+namespace cmd_core {
+namespace {
+
+constexpr std::size_t kMaxTokens = 8;
+
+} /* anonymous namespace */
+
+const CommandDoc kCommandTable[] = {
+    {Verb::Console, "console | serial", "connect to the Raspberry-Pi serial console"},
+    {Verb::Restart, "restart", "restart the Raspberry Pi"},
+    {Verb::Recovery, "recovery", "restart the Raspberry Pi into recovery"},
+    {Verb::Status, "status", "status (fan, network, version)"},
+    {Verb::Fan, "fan [<rpm>|auto [<rpm>]]", "show/set closed-loop RPM setpoint (persisted)"},
+    {Verb::Fan, "fan duty <pct> | open [<pct>]", "show/set open-loop fixed duty (persisted)"},
+    {Verb::Fan, "fan on | off", "enable from stored setting / stop drive (off: runtime only)"},
+    {Verb::Key, "key list|add|remove|clear", "manage authorized SSH keys"},
+    {Verb::Hostkey, "hostkey fp|regen", "show/rotate the SSH host key"},
+    {Verb::Reboot, "reboot", "reboot this device"},
+    {Verb::Exit, "exit | quit", "close the session"},
+    {Verb::Help, "help", "this text"},
+};
+const std::size_t kCommandTableLen = sizeof(kCommandTable) / sizeof(kCommandTable[0]);
+
+namespace {
+
+std::string_view trim(std::string_view s)
+{
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' ||
+                          s.front() == '\n')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' ||
+                          s.back() == '\n')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+/* Strip one surrounding single/double quote pair so the normal
+ * `ssh host "key add 'ssh-ed25519 AAAA... c'"` form works (SPEC-007). */
+std::string_view strip_quotes(std::string_view s)
+{
+    s = trim(s);
+    if (s.size() >= 2) {
+        const char first = s.front();
+        const char last = s.back();
+        if ((first == '\'' && last == '\'') || (first == '"' && last == '"')) {
+            s.remove_prefix(1);
+            s.remove_suffix(1);
+        }
+    }
+    return s;
+}
+
+Command err(const char *message)
+{
+    Command c;
+    c.error = message;
+    c.exit_status = 1;
+    return c;
+}
+
+} /* anonymous namespace */
+
+std::optional<std::int32_t> parse_uint(std::string_view tok)
+{
+    if (tok.empty()) {
+        return std::nullopt;
+    }
+    std::int32_t value = 0;
+    for (const char ch : tok) {
+        if (ch < '0' || ch > '9') {
+            return std::nullopt;
+        }
+        const std::int32_t next = value * 10 + (ch - '0');
+        if (next < value) { /* overflow */
+            return std::nullopt;
+        }
+        value = next;
+    }
+    return value;
+}
+
+Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_commands)
+{
+    /* The exec command string length is bounded; an over-long command is
+     * rejected with a clear error instead of overflowing buffers
+     * (REQ-005-07). */
+    if (command.size() > max_len) {
+        return err("command too long");
+    }
+
+    std::string_view tokens[kMaxTokens];
+    const std::size_t n = util::tokenize(command, tokens, kMaxTokens);
+
+    Command c;
+    if (n == 0) {
+        /* Empty command: the help text (REQ-005-01/02). */
+        c.verb = Verb::Help;
+        return c;
+    }
+
+    const std::string_view verb_tok = tokens[0];
+    if (util::iequals(verb_tok, "console") || util::iequals(verb_tok, "serial")) {
+        c.verb = Verb::Console;
+    } else if (util::iequals(verb_tok, "restart")) {
+        c.verb = Verb::Restart;
+    } else if (util::iequals(verb_tok, "recovery")) {
+        c.verb = Verb::Recovery;
+    } else if (util::iequals(verb_tok, "status")) {
+        c.verb = Verb::Status;
+    } else if (util::iequals(verb_tok, "fan")) {
+        c.verb = Verb::Fan;
+    } else if (util::iequals(verb_tok, "key")) {
+        c.verb = Verb::Key;
+    } else if (util::iequals(verb_tok, "hostkey")) {
+        c.verb = Verb::Hostkey;
+    } else if (util::iequals(verb_tok, "reboot")) {
+        c.verb = Verb::Reboot;
+    } else if (util::iequals(verb_tok, "exit") || util::iequals(verb_tok, "quit")) {
+        c.verb = Verb::Exit;
+    } else if (util::iequals(verb_tok, "help") || verb_tok == "?") {
+        c.verb = Verb::Help;
+    } else if (allow_qemu_commands && util::iequals(verb_tok, "qemu_uart_feed")) {
+        c.verb = Verb::QemuUartFeed;
+    } else {
+        return err("unknown command");
+    }
+
+    const bool no_args = (c.verb == Verb::Console || c.verb == Verb::Restart ||
+                          c.verb == Verb::Recovery || c.verb == Verb::Status ||
+                          c.verb == Verb::Reboot || c.verb == Verb::Exit);
+    if (no_args && n > 1) {
+        return err("command takes no arguments");
+    }
+
+    switch (c.verb) {
+    case Verb::Fan: {
+        if (n == 1) {
+            c.fan_sub = FanSub::Show;
+            break;
+        }
+        const std::string_view sub = tokens[1];
+        if (util::iequals(sub, "auto")) {
+            c.fan_sub = FanSub::Closed;
+            if (n > 3) {
+                return err("too many arguments");
+            }
+            if (n == 3) {
+                c.fan_rpm = parse_uint(tokens[2]);
+                if (!c.fan_rpm) {
+                    return err("invalid RPM setpoint");
+                }
+            }
+        } else if (util::iequals(sub, "duty") || util::iequals(sub, "open")) {
+            c.fan_sub = FanSub::Open;
+            if (n > 3) {
+                return err("too many arguments");
+            }
+            if (n == 3) {
+                const std::optional<std::int32_t> pct = parse_uint(tokens[2]);
+                if (!pct) {
+                    return err("invalid duty percent");
+                }
+                c.fan_pct = static_cast<int>(*pct);
+            }
+        } else if (util::iequals(sub, "on")) {
+            c.fan_sub = FanSub::On;
+        } else if (util::iequals(sub, "off")) {
+            c.fan_sub = FanSub::Off;
+        } else {
+            /* "fan <rpm>": closed loop with the given setpoint. */
+            c.fan_rpm = parse_uint(sub);
+            if (c.fan_rpm) {
+                c.fan_sub = FanSub::Closed;
+                if (n > 2) {
+                    return err("too many arguments");
+                }
+            } else {
+                return err("unknown fan sub-command");
+            }
+        }
+        break;
+    }
+    case Verb::Key: {
+        if (n < 2) {
+            return err("usage: key list|add|remove|clear");
+        }
+        const std::string_view sub = tokens[1];
+        if (util::iequals(sub, "list")) {
+            c.key_sub = KeySub::List;
+            if (n > 2) {
+                return err("too many arguments");
+            }
+        } else if (util::iequals(sub, "add")) {
+            c.key_sub = KeySub::Add;
+            /* The remainder of the command verbatim as the line; a
+             * surrounding quote pair is stripped (SPEC-007). */
+            const std::size_t consumed =
+                static_cast<std::size_t>(tokens[1].data() + tokens[1].size() - command.data());
+            c.key_arg = strip_quotes(command.substr(consumed));
+        } else if (util::iequals(sub, "remove")) {
+            c.key_sub = KeySub::Remove;
+            if (n != 3) {
+                return err("usage: key remove <index or SHA256:fp>");
+            }
+            c.key_arg = tokens[2];
+        } else if (util::iequals(sub, "clear")) {
+            c.key_sub = KeySub::Clear;
+            if (n != 3 || !util::iequals(tokens[2], "yes")) {
+                return err("usage: key clear yes");
+            }
+            c.key_arg = tokens[2];
+        } else {
+            return err("unknown key sub-command");
+        }
+        break;
+    }
+    case Verb::Hostkey: {
+        if (n != 2) {
+            return err("usage: hostkey fp|regen");
+        }
+        const std::string_view sub = tokens[1];
+        if (util::iequals(sub, "fp")) {
+            c.hostkey_sub = HostkeySub::Fp;
+        } else if (util::iequals(sub, "regen")) {
+            c.hostkey_sub = HostkeySub::Regen;
+        } else {
+            return err("unknown hostkey sub-command");
+        }
+        break;
+    }
+    case Verb::QemuUartFeed: {
+        if (n != 2) {
+            return err("usage: qemu_uart_feed <hex>");
+        }
+        break;
+    }
+    case Verb::Console:
+    case Verb::Restart:
+    case Verb::Recovery:
+    case Verb::Status:
+    case Verb::Reboot:
+    case Verb::Exit:
+    case Verb::Help:
+    case Verb::Unknown:
+        break;
+    }
+
+    return c;
+}
+
+} /* namespace cmd_core */

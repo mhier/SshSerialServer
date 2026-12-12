@@ -1,0 +1,90 @@
+/* ssh_commands_core.hpp - pure exec-command parser (SPEC-007, host-tested).
+ *
+ * Tokenising, case-insensitive verbs, whitespace tolerance, sub-command
+ * parsing, quote stripping for `key add` and the length cap; no ESP-IDF
+ * types and no side effects. ssh_commands.cpp executes the parsed command;
+ * the host unit tests (SPEC-012) verify the parse results. */
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+#include <optional>
+#include <string_view>
+
+namespace cmd_core {
+
+enum class Verb : std::uint8_t {
+    Unknown,
+    Console, /* alias: serial */
+    Restart,
+    Recovery,
+    Status,
+    Fan,
+    Key,
+    Hostkey,
+    Reboot,
+    Exit, /* alias: quit */
+    Help, /* alias: ? ; also the empty command */
+    QemuUartFeed, /* test-only, parsed when allowed_qemu_commands */
+};
+
+enum class FanSub : std::uint8_t {
+    Unknown,
+    Show, /* bare "fan" */
+    Closed, /* "fan auto [<rpm>]" / "fan <rpm>" */
+    Open,   /* "fan duty [<pct>]" / "fan open [<pct>]" */
+    On,
+    Off,
+};
+
+enum class KeySub : std::uint8_t {
+    Unknown,
+    List,
+    Add,
+    Remove,
+    Clear,
+};
+
+enum class HostkeySub : std::uint8_t {
+    Unknown,
+    Fp,
+    Regen,
+};
+
+struct Command {
+    Verb verb = Verb::Unknown;
+    FanSub fan_sub = FanSub::Unknown;
+    std::optional<std::int32_t> fan_rpm; /* fan <rpm> / fan auto [<rpm>] */
+    std::optional<int> fan_pct;          /* fan duty <pct> / fan open [<pct>] */
+    KeySub key_sub = KeySub::Unknown;
+    std::string_view key_arg; /* remainder after "key <sub>", quotes stripped */
+    HostkeySub hostkey_sub = HostkeySub::Unknown;
+    std::string_view error;   /* usage/error message; empty when parseable */
+    int exit_status = 0;      /* 0 = ok, non-zero = rejected */
+};
+
+/* Strict non-negative decimal integer parse; nullopt on any other input. */
+std::optional<std::int32_t> parse_uint(std::string_view tok);
+
+/* --- The command table (SPEC-007) -------------------------------------------
+ * One static table drives both dispatch and help generation, so help cannot
+ * drift from the command set (REQ-005-06). Table order is the help order
+ * (REQ-005-02). The test-only qemu_uart_feed hook is deliberately not part
+ * of the user-facing help. */
+struct CommandDoc {
+    Verb verb;
+    const char *usage;       /* as shown in the help text */
+    const char *description; /* one-line description */
+};
+
+extern const CommandDoc kCommandTable[];
+extern const std::size_t kCommandTableLen;
+
+/* Parse one exec command. command is bounded by the channel layer; max_len is
+ * CONFIG_APP_SSH_CMD_MAX_LEN - an over-long command is rejected with a clear
+ * error (REQ-005-07). allow_qemu_commands enables the test-only
+ * qemu_uart_feed verb (compiled only under CONFIG_APP_QEMU_TEST by the
+ * caller). */
+Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_commands);
+
+} /* namespace cmd_core */

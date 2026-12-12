@@ -1,0 +1,428 @@
+/* ssh_commands.cpp - exec-command dispatch (header/ssh_commands.hpp,
+ * SPEC-007).
+ *
+ * The exec command interface is the only user interface (D2). The parser is
+ * the pure core (src/ssh_commands_core.hpp); this file executes the parsed
+ * commands through the module APIs and the util::SshChannel abstraction. */
+#include "ssh_commands.hpp"
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+#include "config.hpp"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "fan.hpp"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hostkey.hpp"
+#include "keyring.hpp"
+#include "netif.hpp"
+#include "ota_update.hpp"
+#include "rpi_control.hpp"
+#include "serial_bridge.hpp"
+#include "ssh_commands_core.hpp"
+#include "ssh_help.hpp"
+
+
+namespace {
+
+std::string_view s_session_fingerprint;
+
+/* Static reply buffers: command output is written straight to the channel;
+ * the SSH task is the only caller (single session), so one buffer per module
+ * is safe. */
+char s_line[192];
+
+void out(util::SshChannel &ch, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(s_line, sizeof(s_line), fmt, args);
+    va_end(args);
+    ch.write_stdout(std::string_view(s_line, std::strlen(s_line)));
+    ch.write_stdout("\n");
+}
+
+void err_out(util::SshChannel &ch, const char *message)
+{
+    /* Usage/errors go to the stderr-equivalent (SSH extended data) with a
+     * non-zero exit status (REQ-005-02/04). */
+    ch.write_stderr(message);
+    ch.write_stderr("\n");
+}
+
+const char *reset_reason_str(esp_reset_reason_t reason)
+{
+    switch (reason) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "ext";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    case ESP_RST_EFUSE: return "efuse";
+    case ESP_RST_PWR_GLITCH: return "pwr_glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+    default: return "unknown";
+    }
+}
+
+/* --- status (REQ-005-05) ----------------------------------------------------
+ * Pure key: value lines, one per line, no headers, so
+ * `ssh ... status | grep '^fan_rpm:'` works. */
+void cmd_status(util::SshChannel &ch)
+{
+    const LinkInfo link = netif_get_link();
+    const FanSetting setting = fan_setting();
+    const FanLiveState live = fan_live_state();
+
+    char ip[16] = "none";
+    if (!netif_get_ip_str(ip, sizeof(ip))) {
+        std::strncpy(ip, "none", sizeof(ip));
+    }
+
+    out(ch, "version: %s", config::kVersion);
+    out(ch, "build: %s", FW_BUILD_DATE);
+    out(ch, "uptime_s: %llu", static_cast<unsigned long long>(esp_timer_get_time() / 1000000));
+    out(ch, "reset_reason: %s", reset_reason_str(esp_reset_reason()));
+    out(ch, "net_backend: %s",
+        link.backend == NetBackend::Wifi ? "wifi" : "qemu_eth");
+    out(ch, "ip: %s", ip);
+    out(ch, "hostname: %s", config::kHostname);
+#if CONFIG_APP_NET_BACKEND_WIFI
+    out(ch, "rssi: %d", static_cast<int>(link.rssi_dbm));
+#else
+    out(ch, "eth_link: %s", link.eth_link_up ? "up" : "down");
+#endif
+    out(ch, "fan_mode: %s", setting.mode == FanMode::Closed ? "closed" : "open");
+    out(ch, "fan_state: %s",
+        live.state == FanDriveState::Running   ? "running"
+        : live.state == FanDriveState::Off     ? "off"
+                                               : "stall");
+    out(ch, "fan_duty_pct: %u", static_cast<unsigned>(live.duty_pct));
+    if (setting.mode == FanMode::Closed) {
+        out(ch, "fan_setpoint_rpm: %d", static_cast<int>(setting.setpoint_rpm));
+    }
+    out(ch, "fan_setting_source: %s",
+        setting.source == FanSettingSource::Nvs ? "nvs" : "default");
+    out(ch, "fan_rpm: %d", static_cast<int>(live.rpm));
+    out(ch, "fan_tacho_hz: %u", static_cast<unsigned>(live.tacho_hz));
+    out(ch, "keys: %u", static_cast<unsigned>(keyring_count()));
+    out(ch, "sessions: 1"); /* fixed at 1 (REQ-003-05) */
+    out(ch, "ota_slot: %s", ota_running_slot());
+    out(ch, "ota_state: %s", ota_state_str());
+}
+
+/* --- fan (REQ-009-06, SPEC-007) --------------------------------------------- */
+void cmd_fan_show(util::SshChannel &ch)
+{
+    const FanSetting setting = fan_setting();
+    const FanLiveState live = fan_live_state();
+    out(ch, "fan_mode: %s", setting.mode == FanMode::Closed ? "closed" : "open");
+    out(ch, "fan_duty_pct: %u", static_cast<unsigned>(setting.duty_pct));
+    if (setting.mode == FanMode::Closed) {
+        out(ch, "fan_setpoint_rpm: %d", static_cast<int>(setting.setpoint_rpm));
+    }
+    out(ch, "fan_setting_source: %s",
+        setting.source == FanSettingSource::Nvs ? "nvs" : "default");
+    out(ch, "fan_state: %s",
+        live.state == FanDriveState::Running ? "running"
+        : live.state == FanDriveState::Off   ? "off"
+                                             : "stall");
+    out(ch, "fan_rpm: %d", static_cast<int>(live.rpm));
+    out(ch, "fan_tacho_hz: %u", static_cast<unsigned>(live.tacho_hz));
+#if !CONFIG_APP_FAN_ENABLE
+    out(ch, "note: fan drive disabled in this build");
+#endif
+}
+
+int cmd_fan(util::SshChannel &ch, const cmd_core::Command &cmd)
+{
+    switch (cmd.fan_sub) {
+    case cmd_core::FanSub::Show:
+        cmd_fan_show(ch);
+        return 0;
+    case cmd_core::FanSub::Closed: {
+        const util::Result r = fan_set_closed(cmd.fan_rpm);
+        if (!r.ok()) {
+            err_out(ch, r.message.data());
+            return 1;
+        }
+        out(ch, "closed loop setpoint %d RPM (persisted)",
+            static_cast<int>(cmd.fan_rpm.value_or(fan_setting().setpoint_rpm)));
+        return 0;
+    }
+    case cmd_core::FanSub::Open: {
+        const util::Result r = fan_set_open(cmd.fan_pct);
+        if (!r.ok()) {
+            err_out(ch, r.message.data());
+            return 1;
+        }
+        /* The applied (possibly clamped) value is reported (REQ-009-06). */
+        out(ch, "%s (persisted)", r.message.data());
+        return 0;
+    }
+    case cmd_core::FanSub::On: {
+        const util::Result r = fan_drive_on();
+        if (!r.ok()) {
+            err_out(ch, r.message.data());
+            return 1;
+        }
+        out(ch, "%s", r.message.data());
+        return 0;
+    }
+    case cmd_core::FanSub::Off: {
+        const util::Result r = fan_drive_off();
+        if (!r.ok()) {
+            err_out(ch, r.message.data());
+            return 1;
+        }
+        out(ch, "%s (not persisted)", r.message.data());
+        return 0;
+    }
+    default:
+        err_out(ch, "usage: fan [<rpm>|auto [<rpm>]] | fan duty <pct> | open [<pct>] | on | off");
+        return 1;
+    }
+}
+
+/* --- key commands (REQ-004-05/06) ------------------------------------------- */
+void key_list(util::SshChannel &ch)
+{
+    const std::size_t count = keyring_count();
+    if (count == 0) {
+        out(ch, "no authorized keys");
+        return;
+    }
+    out(ch, "#  origin     type                    comment");
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::optional<KeyEntry> entry = keyring_at(i);
+        if (!entry) {
+            continue;
+        }
+        out(ch, "%u  %-9.*s  %-23.*s  %.*s %s", static_cast<unsigned>(entry->index),
+            static_cast<int>(entry->origin == KeyOrigin::Bootstrap ? 9 : 3),
+            entry->origin == KeyOrigin::Bootstrap ? "bootstrap" : "nvs",
+            static_cast<int>(entry->type.size() > 23 ? 23 : entry->type.size()),
+            entry->type.data(), static_cast<int>(entry->comment.size()), entry->comment.data(),
+            entry->fingerprint);
+    }
+}
+
+int cmd_key(util::SshChannel &ch, const cmd_core::Command &cmd)
+{
+    switch (cmd.key_sub) {
+    case cmd_core::KeySub::List:
+        key_list(ch);
+        return 0;
+    case cmd_core::KeySub::Add: {
+        const util::Result r = keyring_add(cmd.key_arg);
+        if (!r.ok()) {
+            err_out(ch, r.message.data());
+            return 1;
+        }
+        out(ch, "%s", r.message.data());
+        return 0;
+    }
+    case cmd_core::KeySub::Remove: {
+        KeyRef ref;
+        if (cmd.key_arg.starts_with("SHA256:")) {
+            ref.fingerprint = cmd.key_arg;
+        } else {
+            const std::optional<std::int32_t> index = cmd_core::parse_uint(cmd.key_arg);
+            if (!index || *index > 1024) {
+                err_out(ch, "usage: key remove <index or SHA256:fp>");
+                return 1;
+            }
+            ref.index = static_cast<std::size_t>(*index);
+        }
+        const util::Result r = keyring_remove(ref, s_session_fingerprint);
+        if (!r.ok()) {
+            err_out(ch, r.message.data());
+            return 1;
+        }
+        out(ch, "key removed");
+        /* Print the resulting list on success (REQ-004-05). */
+        key_list(ch);
+        return 0;
+    }
+    case cmd_core::KeySub::Clear: {
+        const util::Result r = keyring_clear(s_session_fingerprint);
+        if (!r.ok()) {
+            err_out(ch, r.message.data());
+            return 1;
+        }
+        out(ch, "%s", r.message.data());
+        key_list(ch);
+        return 0;
+    }
+    default:
+        err_out(ch, "usage: key list|add|remove|clear");
+        return 1;
+    }
+}
+
+/* --- restart/recovery bounded wait (REQ-007-04) ------------------------------
+ * Wait bounded on the sequence handle in 10 ms steps, feeding the watchdog
+ * and checking the channel EOF; the reply is sent only after the sequence
+ * completes. */
+int wait_sequence(util::SshChannel &ch, const char *kind,
+                  std::optional<SequenceHandle> handle)
+{
+    if (!handle) {
+        err_out(ch, "a power sequence is already running");
+        return 1;
+    }
+    while (!handle->done() && !handle->timed_out()) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        esp_task_wdt_reset();
+        if (ch.is_eof()) {
+            /* Client gone; the sequence runs to completion in the background. */
+            return 0;
+        }
+    }
+    if (handle->timed_out()) {
+        err_out(ch, "power sequence timed out");
+        return 1;
+    }
+    out(ch, "%s sequence completed (hard-off %u ms, off-wait %u ms, on-press %u ms)", kind,
+        static_cast<unsigned>(config::kPwrHardOffHoldMs),
+        static_cast<unsigned>(config::kPwrOffWaitMs),
+        static_cast<unsigned>(config::kPwrHoldMs));
+    return 0;
+}
+
+/* --- qemu_uart_feed (test-only, SPEC-007/010) -------------------------------- */
+#if CONFIG_APP_QEMU_TEST
+int cmd_qemu_uart_feed(util::SshChannel &ch, std::string_view arg)
+{
+    if (arg.size() % 2 != 0 || arg.empty()) {
+        err_out(ch, "usage: qemu_uart_feed <hex>");
+        return 1;
+    }
+    static std::uint8_t bytes[512];
+    std::size_t n = 0;
+    for (std::size_t i = 0; i + 1 < arg.size(); i += 2) {
+        auto hex_val = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const int hi = hex_val(arg[i]);
+        const int lo = hex_val(arg[i + 1]);
+        if (hi < 0 || lo < 0 || n >= sizeof(bytes)) {
+            err_out(ch, "invalid hex data");
+            return 1;
+        }
+        bytes[n++] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    serial_bridge_qemu_feed(bytes, n);
+    out(ch, "fed %u bytes to the stub transport", static_cast<unsigned>(n));
+    return 0;
+}
+#endif /* CONFIG_APP_QEMU_TEST */
+
+} /* anonymous namespace */
+
+void ssh_commands_set_session_fingerprint(std::string_view fingerprint)
+{
+    s_session_fingerprint = fingerprint;
+}
+
+int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
+{
+    const cmd_core::Command cmd =
+        cmd_core::parse(command, config::kCmdMaxLen, config::kQemuTest);
+
+    if (!cmd.error.empty()) {
+        err_out(ch, cmd.error.data());
+        return cmd.exit_status;
+    }
+
+    switch (cmd.verb) {
+    case cmd_core::Verb::Console: {
+        BridgeResult result = BridgeResult::Eof;
+        serial_bridge_run(ch, result);
+        return 0; /* clean end (REQ-005: console exits 0 on clean end) */
+    }
+    case cmd_core::Verb::Restart:
+        return wait_sequence(ch, "restart", rpi_restart());
+    case cmd_core::Verb::Recovery:
+        return wait_sequence(ch, "recovery", rpi_recovery());
+    case cmd_core::Verb::Status:
+        cmd_status(ch);
+        return 0;
+    case cmd_core::Verb::Fan:
+        return cmd_fan(ch, cmd);
+    case cmd_core::Verb::Key:
+        return cmd_key(ch, cmd);
+    case cmd_core::Verb::Hostkey: {
+        if (cmd.hostkey_sub == cmd_core::HostkeySub::Regen) {
+            if (hostkey_regen() != ESP_OK) {
+                err_out(ch, "host key regeneration failed");
+                return 1;
+            }
+        }
+        char fp[util::kFingerprintMaxLen];
+        hostkey_fingerprint(fp);
+        out(ch, "%s", fp);
+        if (cmd.hostkey_sub == cmd_core::HostkeySub::Regen) {
+            out(ch, "warning: clients must update their known_hosts entry");
+        }
+        return 0;
+    }
+    case cmd_core::Verb::Reboot: {
+        out(ch, "rebooting...");
+        vTaskDelay(pdMS_TO_TICKS(100)); /* let the reply reach the client */
+        esp_restart();
+        return 0; /* not reached */
+    }
+    case cmd_core::Verb::Exit:
+        return 0;
+    case cmd_core::Verb::Help: {
+        char ip[16];
+        if (!netif_get_ip_str(ip, sizeof(ip))) {
+            ip[0] = '\0';
+        }
+        const HelpContext ctx = {
+            .hostname = config::kHostname,
+            .version = config::kVersion,
+            .ip = ip,
+            .port = config::kSshPort,
+            .user = config::kSshUser,
+        };
+        ssh_help_render(ch, ctx);
+        return 0;
+    }
+#if CONFIG_APP_QEMU_TEST
+    case cmd_core::Verb::QemuUartFeed: {
+        /* The hex argument is the remainder after the verb token. */
+        const std::size_t space = command.find(' ');
+        const std::string_view arg =
+            (space == std::string_view::npos) ? std::string_view() : command.substr(space + 1);
+        return cmd_qemu_uart_feed(ch, arg);
+    }
+#else
+    case cmd_core::Verb::QemuUartFeed:
+        /* Unreachable: the parser only produces this verb in test builds. */
+        break;
+#endif
+    case cmd_core::Verb::Unknown:
+        err_out(ch, "unknown command");
+        return 1;
+    }
+
+    err_out(ch, "unknown command");
+    return 1;
+}

@@ -21,21 +21,41 @@ firmware glitch.
 
 ## REQ-007-02 — `restart` sequence (Must)
 
+`restart` is a **power cycle** (decision 2026-12-12), so it also recovers a
+hung Pi and works from any Pi state. The cost is that the Pi is never cleanly
+shut down by this command - the accepted trade-off, documented per
+`REQ-007-06`.
+
 1. Ensure BOOT_SEL is not asserted.
-2. Assert the power button (drive `RPI_PWR` high) for
-   `CONFIG_APP_PWR_HOLD_MS` (default ≈400 ms).
-3. Release the button; wait for the RPi to act (`CONFIG_APP_PWR_SETTLE_MS`).
-4. Reply with what was done and the hold time used.
+1. Assert the power button (drive `RPI_PWR` high) for
+   `CONFIG_APP_PWR_HARD_OFF_HOLD_MS` (default 6000 ms; a Raspberry Pi 5
+   hardwired hard power-off triggers after about 5 s of holding).
+1. Release the button; wait `CONFIG_APP_PWR_OFF_WAIT_MS` (default 2000 ms) so
+   the rails actually drop - the ESP32 has no power-state feedback.
+1. Assert the power button again for `CONFIG_APP_PWR_HOLD_MS` (default 400 ms):
+   with the Pi off-but-powered, a short press powers it back on.
+1. Release the button; wait for the RPi to act (`CONFIG_APP_PWR_SETTLE_MS`).
+1. Reply with what was done and the hold times used.
+
+If the Pi is already off or halted, step 2 is harmless and step 4 starts it.
+If the Pi is running healthy, this still forces a hard power-off - that is the
+accepted trade-off for hang recovery.
 
 ## REQ-007-03 — `recovery` sequence (Must)
 
 1. Assert BOOT_SEL (drive low).
-2. Assert the power button for the hold time.
-3. Release the power button.
-4. Release BOOT_SEL (`CONFIG_APP_BOOT_SEL_HOLD_MS` after power release).
+1. Assert the power button for `CONFIG_APP_PWR_HARD_OFF_HOLD_MS` (hard
+   power-off; harmless if the Pi is already off/halted).
+1. Release the power button; wait `CONFIG_APP_PWR_OFF_WAIT_MS`.
+1. Assert the power button for `CONFIG_APP_PWR_HOLD_MS`: the power-on happens
+   while BOOT_SEL is still asserted, so the boot samples it (recovery boot).
+1. Release the power button; release BOOT_SEL (`CONFIG_APP_BOOT_SEL_HOLD_MS`
+   after power release).
 
-Order matters: BOOT_SEL must be asserted *while* the power button is pressed so
-the bootloader samples it.
+Order matters: BOOT_SEL must be asserted across the power-on event so the
+bootloader samples it. The power-cycle form (2026-12-12) is used because a
+single short press on a running Pi only shuts it down and cannot reach the
+recovery boot.
 
 ## REQ-007-04 — Non-blocking, bounded sequences (Must)
 
@@ -52,17 +72,22 @@ the bootloader samples it.
 ## REQ-007-05 — Configuration (Must)
 
 All timings and GPIO numbers are Kconfig options:
-`CONFIG_APP_PWR_HOLD_MS`, `CONFIG_APP_PWR_SETTLE_MS`,
+`CONFIG_APP_PWR_HARD_OFF_HOLD_MS`, `CONFIG_APP_PWR_OFF_WAIT_MS`,
+`CONFIG_APP_PWR_HOLD_MS` (the power-on press), `CONFIG_APP_PWR_SETTLE_MS`,
 `CONFIG_APP_BOOT_SEL_HOLD_MS`, `CONFIG_APP_RPI_PWR_GPIO`,
 `CONFIG_APP_RPI_BOOT_GPIO`.
 
 ## REQ-007-06 — Documented uncertainty (Must)
 
-The README must state that the press semantics are device-specific (e.g.
-Raspberry Pi 5: short press = clean shutdown, long press = hard power off;
-recovery strap timing) and that the defaults are tunable, with the expected
-behaviour table for the assumed Pi model
-(`REQ-001-07`).
+The README must state that the press semantics are device-specific and that
+the defaults are tunable. For the assumed Raspberry Pi 5: a short press
+initiates a clean OS-level shutdown, holding the button for about 5 s forces a
+hardwired PMIC power-off, and a press while the Pi is off-but-powered starts it
+again; the `RPI_PWR_BTN` connector attaches across the Pi's power-button pads
+(Pi 5: the J2 pads, parallel to the onboard button). The power-cycle sequences
+(`REQ-007-02/03`) cut power without a clean shutdown - SD-card wear risk, the
+accepted trade-off for hang recovery. The expected behaviour table for the
+assumed Pi model goes into the README (`REQ-001-07`).
 
 ## REQ-007-07 — Verification (Must document the gap)
 

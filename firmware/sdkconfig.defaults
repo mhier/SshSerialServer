@@ -1,0 +1,25 @@
+# Shipped configuration (SPEC-001-07). 4 MB flash, custom partition table,
+# rollback-enabled bootloader, size optimisation, Bluetooth off, task watchdog
+# on with the 9 s timeout decided 2026-12-12. SD/SPI-FFat are not enabled and
+# therefore not linked; LittleFS comes from the joltwallet/littlefs managed
+# component. The C++ standard is gnu++2b (IDF 5.5 default, above the required
+# C++20); -fno-exceptions/-fno-rtti are set by src/CMakeLists.txt.
+
+CONFIG_IDF_TARGET="esp32"
+
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+CONFIG_BT_ENABLED=n
+
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=9
+
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

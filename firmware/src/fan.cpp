@@ -1,0 +1,507 @@
+/* fan.cpp - two-mode fan control implementation (header/fan.hpp, SPEC-011).
+ *
+ * LEDC PWM drive (IO21, 25 kHz), PCNT tacho (IO13, glitch-filtered edge
+ * counting), the pure PI control law (src/fan_core.hpp), soft start, stall
+ * handling and the NVS-persisted mode/setting. The task paces at the tacho
+ * window (100 ms = 10 Hz) and never blocks the SSH task. */
+#include "fan.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+#include "config.hpp"
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "driver/pulse_cnt.h"
+#include "esp_log.h"
+#include "esp_task_wdt.h"
+#include "fan_core.hpp"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "fan";
+
+namespace {
+
+/* Task model (SPEC-002): priority 5, static stack 4096 B, 100 ms period,
+ * task watchdog subscribed. */
+constexpr UBaseType_t kTaskPriority = 5;
+constexpr std::uint32_t kTaskStackBytes = 4096;
+
+constexpr ledc_mode_t kLedcMode = LEDC_LOW_SPEED_MODE;
+constexpr ledc_timer_t kLedcTimer = LEDC_TIMER_0;
+constexpr ledc_channel_t kLedcChannel = LEDC_CHANNEL_0;
+
+/* NVS record (REQ-009-06): [u32 version = 1][u8 mode][u8 duty_pct]
+ * [u16 setpoint_rpm], all little-endian, one versioned record. */
+constexpr std::uint32_t kRecordVersion = 1;
+constexpr std::size_t kRecordSize = 4 + 1 + 1 + 2;
+constexpr const char *kRecordName = "conf";
+
+StackType_t s_task_stack[kTaskStackBytes / sizeof(StackType_t)];
+StaticTask_t s_task_tcb;
+
+/* Protected by s_mutex (SPEC-002 shared-state table: fan setting + live
+ * state, small mutex). Static binary semaphore = the mutex (SPEC-000:
+ * static-allocation APIs only). */
+StaticSemaphore_t s_mutex_buffer;
+SemaphoreHandle_t s_mutex = nullptr;
+
+FanSetting s_setting = {};
+FanLiveState s_live = {};
+fan_core::State s_core = {};
+fan_core::Config s_cfg = {};
+bool s_drive_enabled = false;
+bool s_hw_ok = false;
+
+/* Driver handles: created once in fan_hw_init(), live for the device
+ * lifetime (there is no teardown path; reset releases them). The PCNT driver
+ * allocates its handles internally - a documented SPEC-000 exception. */
+pcnt_unit_handle_t s_pcnt_unit = nullptr;
+pcnt_channel_handle_t s_pcnt_chan = nullptr;
+
+bool take_lock()
+{
+    return s_mutex != nullptr && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE;
+}
+
+void give_lock()
+{
+    if (s_mutex != nullptr) {
+        xSemaphoreGive(s_mutex);
+    }
+}
+
+fan_core::Mode setting_mode()
+{
+    return s_setting.mode == FanMode::Closed ? fan_core::Mode::Closed : fan_core::Mode::Open;
+}
+
+/* --- Hardware (REQ-009-01/02) ---------------------------------------------- */
+
+bool fan_hw_init()
+{
+    /* LEDC: 25 kHz, Kconfig duty resolution, non-inverted (high duty = fan
+     * on; the Q2/Q1 chain is non-inverting). */
+    ledc_timer_config_t timer = {};
+    timer.speed_mode = kLedcMode;
+    timer.duty_resolution = static_cast<ledc_timer_bit_t>(config::kFanPwmDutyBits);
+    timer.timer_num = kLedcTimer;
+    timer.freq_hz = static_cast<uint32_t>(config::kFanPwmHz);
+    timer.clk_cfg = LEDC_AUTO_CLK;
+    if (ledc_timer_config(&timer) != ESP_OK) {
+        ESP_LOGE(TAG, "ledc timer config failed");
+        return false;
+    }
+
+    ledc_channel_config_t chan = {};
+    chan.gpio_num = static_cast<gpio_num_t>(config::kFanPwmGpio);
+    chan.speed_mode = kLedcMode;
+    chan.channel = kLedcChannel;
+    chan.timer_sel = kLedcTimer;
+    chan.intr_type = LEDC_INTR_DISABLE;
+    chan.duty = 0; /* safe state: duty 0 */
+    chan.hpoint = 0;
+    if (ledc_channel_config(&chan) != ESP_OK) {
+        ESP_LOGE(TAG, "ledc channel config failed");
+        return false;
+    }
+
+    /* PCNT: edge counting with a ~1 us glitch filter (covers the R3/R7/D2/D3
+     * conditioning); rising edges only, pulses_per_rev from Kconfig. */
+    pcnt_unit_config_t unit_cfg = {};
+    unit_cfg.low_limit = -32768;
+    unit_cfg.high_limit = 32767;
+    unit_cfg.intr_priority = 0;
+    unit_cfg.flags.accum_count = 1;
+    if (pcnt_new_unit(&unit_cfg, &s_pcnt_unit) != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt unit create failed");
+        return false;
+    }
+    pcnt_glitch_filter_config_t glitch = {};
+    glitch.max_glitch_ns = 1000;
+    if (pcnt_unit_set_glitch_filter(s_pcnt_unit, &glitch) != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt glitch filter failed");
+        return false;
+    }
+    pcnt_chan_config_t chan_cfg = {};
+    chan_cfg.edge_gpio_num = config::kFanTachoGpio;
+    chan_cfg.level_gpio_num = -1;
+    if (pcnt_new_channel(s_pcnt_unit, &chan_cfg, &s_pcnt_chan) != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt channel create failed");
+        return false;
+    }
+    if (pcnt_channel_set_edge_action(s_pcnt_chan, PCNT_CHANNEL_EDGE_ACTION_INCREASE,
+                                     PCNT_CHANNEL_EDGE_ACTION_HOLD) != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt edge action failed");
+        return false;
+    }
+    if (pcnt_unit_enable(s_pcnt_unit) != ESP_OK || pcnt_unit_start(s_pcnt_unit) != ESP_OK) {
+        ESP_LOGE(TAG, "pcnt start failed");
+        return false;
+    }
+    return true;
+}
+
+void fan_drive_apply(int duty_pct)
+{
+    ledc_set_duty(kLedcMode, kLedcChannel,
+                  fan_core::duty_to_ledc(duty_pct, config::kFanPwmDutyBits));
+    ledc_update_duty(kLedcMode, kLedcChannel);
+}
+
+/* --- NVS record (REQ-009-06) ------------------------------------------------ */
+
+void encode_record(std::uint8_t out[kRecordSize], const FanSetting &s)
+{
+    out[0] = kRecordVersion & 0xFF;
+    out[1] = (kRecordVersion >> 8) & 0xFF;
+    out[2] = (kRecordVersion >> 16) & 0xFF;
+    out[3] = (kRecordVersion >> 24) & 0xFF;
+    out[4] = (s.mode == FanMode::Closed) ? 1 : 0;
+    out[5] = static_cast<std::uint8_t>(s.duty_pct);
+    out[6] = static_cast<std::uint8_t>(s.setpoint_rpm & 0xFF);
+    out[7] = static_cast<std::uint8_t>((s.setpoint_rpm >> 8) & 0xFF);
+}
+
+bool decode_record(const std::uint8_t *in, std::size_t len, FanSetting &out)
+{
+    if (len != kRecordSize) {
+        return false;
+    }
+    const std::uint32_t version = static_cast<std::uint32_t>(in[0]) |
+                                  (static_cast<std::uint32_t>(in[1]) << 8) |
+                                  (static_cast<std::uint32_t>(in[2]) << 16) |
+                                  (static_cast<std::uint32_t>(in[3]) << 24);
+    if (version != kRecordVersion) {
+        return false;
+    }
+    const std::uint8_t mode = in[4];
+    if (mode > 1) {
+        return false;
+    }
+    const std::uint8_t duty = in[5];
+    if (duty < 1 || duty > 100) {
+        return false;
+    }
+    out.mode = (mode == 1) ? FanMode::Closed : FanMode::Open;
+    out.duty_pct = duty;
+    out.setpoint_rpm = static_cast<std::int16_t>(in[6] | (in[7] << 8));
+    out.source = FanSettingSource::Nvs;
+    return true;
+}
+
+void load_setting()
+{
+    nvs_handle_t handle = 0;
+    if (nvs_open(config::kFanNamespace, NVS_READONLY, &handle) == ESP_OK) {
+        std::uint8_t buf[kRecordSize];
+        std::size_t len = sizeof(buf);
+        if (nvs_get_blob(handle, kRecordName, buf, &len) == ESP_OK && decode_record(buf, len, s_setting)) {
+            ESP_LOGI(TAG, "loaded fan setting: %s duty %u%% / setpoint %d RPM (nvs)",
+                     s_setting.mode == FanMode::Closed ? "closed" : "open",
+                     static_cast<unsigned>(s_setting.duty_pct),
+                     static_cast<int>(s_setting.setpoint_rpm));
+            nvs_close(handle);
+            return;
+        }
+        nvs_close(handle);
+        ESP_LOGW(TAG, "fan setting record invalid; using defaults");
+    }
+
+    /* Defaults (first boot): open loop at CONFIG_APP_FAN_DEFAULT_DUTY_PCT
+     * percent (REQ-009, 2026-12-12 decision); closed-loop default setpoint. */
+    s_setting = {};
+    s_setting.mode = (std::strcmp(config::kFanDefaultMode, "closed") == 0) ? FanMode::Closed
+                                                                           : FanMode::Open;
+    s_setting.duty_pct = static_cast<std::uint8_t>(config::kFanDefaultDutyPct);
+    s_setting.setpoint_rpm = config::kFanDefaultSetpointRpm;
+    s_setting.source = FanSettingSource::Default;
+    ESP_LOGI(TAG, "fan setting default: %s duty %u%% / setpoint %d RPM",
+             s_setting.mode == FanMode::Closed ? "closed" : "open",
+             static_cast<unsigned>(s_setting.duty_pct),
+             static_cast<int>(s_setting.setpoint_rpm));
+}
+
+/* Persist when the value actually changed (write policy, REQ-009-06); the
+ * write is synchronous and its result is reported - a failed store is an
+ * error, the new setting still applies at runtime. */
+bool persist_setting()
+{
+    nvs_handle_t handle = 0;
+    if (nvs_open(config::kFanNamespace, NVS_READWRITE, &handle) != ESP_OK) {
+        ESP_LOGE(TAG, "nvs_open(%s) failed", config::kFanNamespace);
+        return false;
+    }
+    std::uint8_t buf[kRecordSize];
+    encode_record(buf, s_setting);
+    const esp_err_t err = nvs_set_blob(handle, kRecordName, buf, sizeof(buf));
+    const esp_err_t commit = (err == ESP_OK) ? nvs_commit(handle) : err;
+    nvs_close(handle);
+    if (commit != ESP_OK) {
+        ESP_LOGE(TAG, "fan setting store failed: %s", esp_err_to_name(commit));
+        return false;
+    }
+    return true;
+}
+
+/* --- Task (REQ-009-07) ------------------------------------------------------ */
+
+void fan_task(void *)
+{
+    esp_task_wdt_add(nullptr);
+    TickType_t last = xTaskGetTickCount();
+    fan_core::DriveState last_state = fan_core::DriveState::Off;
+
+    while (true) {
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(config::kFanWindowMs));
+
+        /* One fresh RPM sample per iteration; read + clear per window. */
+        int pulses = 0;
+        std::int32_t rpm = 0;
+        std::uint16_t hz = 0;
+        if (s_pcnt_unit != nullptr && pcnt_unit_get_count(s_pcnt_unit, &pulses) == ESP_OK) {
+            pcnt_unit_clear_count(s_pcnt_unit);
+            rpm = fan_core::pulses_to_rpm(pulses, config::kFanWindowMs, config::kFanPulsesPerRev);
+            hz = fan_core::pulses_to_tacho_hz(pulses, config::kFanWindowMs);
+        }
+
+        bool drive_on = false;
+        if (take_lock()) {
+            drive_on = s_drive_enabled;
+            give_lock();
+        }
+
+        fan_core::Mode mode;
+        std::int32_t setpoint;
+        int open_duty;
+        if (take_lock()) {
+            mode = setting_mode();
+            setpoint = s_setting.setpoint_rpm;
+            open_duty = s_setting.duty_pct;
+            give_lock();
+        } else {
+            mode = fan_core::Mode::Open;
+            setpoint = config::kFanDefaultSetpointRpm;
+            open_duty = config::kFanDefaultDutyPct;
+        }
+
+        if (drive_on) {
+            fan_core::step(s_core, s_cfg, mode, setpoint, open_duty, rpm, hz,
+                           config::kFanWindowMs);
+            fan_drive_apply(s_core.applied_duty_pct);
+        }
+
+        if (take_lock()) {
+            s_live.state = drive_on ? static_cast<FanDriveState>(s_core.state) : FanDriveState::Off;
+            s_live.duty_pct = drive_on ? static_cast<std::uint8_t>(s_core.applied_duty_pct) : 0;
+            s_live.rpm = rpm;
+            s_live.tacho_hz = hz;
+            give_lock();
+        }
+
+        if (drive_on) {
+            const fan_core::DriveState now_state = s_core.state;
+            if (now_state != last_state) {
+                if (now_state == fan_core::DriveState::Stall) {
+                    ESP_LOGW(TAG, "fan stall detected (rpm %d < %d)", static_cast<int>(rpm),
+                             static_cast<int>(config::kFanStallRpm));
+                } else if (last_state == fan_core::DriveState::Stall) {
+                    ESP_LOGI(TAG, "fan stall cleared/retried (rpm %d)", static_cast<int>(rpm));
+                }
+                last_state = now_state;
+            }
+        }
+
+        esp_task_wdt_reset();
+    }
+}
+
+} /* anonymous namespace */
+
+esp_err_t fan_init()
+{
+    s_mutex = xSemaphoreCreateBinaryStatic(&s_mutex_buffer);
+    if (s_mutex == nullptr) {
+        ESP_LOGE(TAG, "mutex creation failed");
+        return ESP_FAIL;
+    }
+    /* A static binary semaphore starts taken; give it once so it behaves
+     * like an available mutex. */
+    xSemaphoreGive(s_mutex);
+
+    s_cfg = {
+        .kp = config::kFanKp,
+        .ki = config::kFanKi,
+        .duty_min = config::kFanDutyMin,
+        .duty_max = config::kFanDutyMax,
+        .rpm_min = config::kFanRpmMin,
+        .rpm_max = config::kFanRpmMax,
+        .stall_rpm = config::kFanStallRpm,
+        .stall_time_ms = config::kFanStallTimeMs,
+        .stall_retry_ms = config::kFanStallRetryMs,
+        .softstart_ms = config::kFanSoftStartMs,
+        .window_ms = config::kFanWindowMs,
+        .pulses_per_rev = config::kFanPulsesPerRev,
+    };
+
+    /* The persisted setting loads even when the drive is disabled: the
+     * setting is still accepted, persisted and reported (REQ-009-07). */
+    load_setting();
+
+#if CONFIG_APP_FAN_ENABLE
+    if (!fan_hw_init()) {
+        /* Boot step 6 is warning-only: the SSH server must stay reachable. */
+        ESP_LOGW(TAG, "fan hardware init failed; fan control unavailable");
+        return ESP_OK;
+    }
+    s_hw_ok = true;
+    fan_drive_apply(0); /* safe state: duty 0 */
+
+    if (xTaskCreateStatic(&fan_task, "fan", kTaskStackBytes / sizeof(StackType_t), nullptr,
+                          kTaskPriority, s_task_stack, &s_task_tcb) == nullptr) {
+        ESP_LOGW(TAG, "fan task creation failed");
+        return ESP_OK;
+    }
+#else
+    /* No task; IO21 driven to the safe low state (REQ-009-07). */
+    gpio_config_t io = {};
+    io.pin_bit_mask = 1ULL << config::kFanPwmGpio;
+    io.mode = GPIO_MODE_OUTPUT;
+    gpio_config(&io);
+    gpio_set_level(static_cast<gpio_num_t>(config::kFanPwmGpio), 0);
+    ESP_LOGI(TAG, "fan drive disabled in this build");
+#endif
+
+    return ESP_OK;
+}
+
+FanSetting fan_setting()
+{
+    FanSetting s = {};
+    if (take_lock()) {
+        s = s_setting;
+        give_lock();
+    }
+    return s;
+}
+
+FanLiveState fan_live_state()
+{
+    FanLiveState s = {};
+    if (take_lock()) {
+        s = s_live;
+        give_lock();
+    }
+    return s;
+}
+
+util::Result fan_set_closed(std::optional<std::int32_t> rpm)
+{
+    const std::int32_t setpoint = rpm.value_or(s_setting.setpoint_rpm);
+    if (setpoint < config::kFanRpmMin || setpoint > config::kFanRpmMax) {
+        return {util::ResultCode::ErrUsage, "setpoint out of range"};
+    }
+
+    const FanSetting previous = s_setting;
+    s_setting.mode = FanMode::Closed;
+    s_setting.setpoint_rpm = setpoint;
+    s_setting.source = FanSettingSource::Nvs;
+
+    const bool changed = std::memcmp(&previous, &s_setting, sizeof(s_setting)) != 0;
+    if (changed && !persist_setting()) {
+        /* The new setting still applies at runtime; the failed store is
+         * reported as an error (REQ-009-06). */
+        return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};
+    }
+
+    if (s_hw_ok) {
+        s_core.integrator = 0.0f;
+        s_core.stall_latched = false;
+        s_core.stall_samples = 0;
+        s_core.state = static_cast<fan_core::DriveState>(FanDriveState::Running);
+        s_drive_enabled = true;
+        fan_core::enable_ramp(s_core); /* soft start */
+    }
+
+    return {util::ResultCode::Ok, "closed loop"};
+}
+
+util::Result fan_set_open(std::optional<int> pct)
+{
+    int duty = pct.value_or(s_setting.duty_pct);
+    bool clamped = false;
+    if (duty == 0) {
+        return {util::ResultCode::ErrUsage, "use 'fan off' to stop the drive"};
+    }
+    if (duty < config::kFanDutyMin) {
+        duty = config::kFanDutyMin;
+        clamped = true;
+    }
+    if (duty > config::kFanDutyMax) {
+        duty = config::kFanDutyMax;
+        clamped = true;
+    }
+
+    const FanSetting previous = s_setting;
+    s_setting.mode = FanMode::Open;
+    s_setting.duty_pct = static_cast<std::uint8_t>(duty);
+    s_setting.source = FanSettingSource::Nvs;
+
+    const bool changed = std::memcmp(&previous, &s_setting, sizeof(s_setting)) != 0;
+    if (changed && !persist_setting()) {
+        return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};
+    }
+
+    if (s_hw_ok) {
+        s_core.integrator = 0.0f;
+        s_core.stall_latched = false;
+        s_core.stall_samples = 0;
+        s_core.state = static_cast<fan_core::DriveState>(FanDriveState::Running);
+        s_drive_enabled = true;
+        fan_core::enable_ramp(s_core); /* soft start */
+    }
+
+    static char reply[64];
+    if (clamped) {
+        std::snprintf(reply, sizeof(reply), "open loop duty clamped to %d%% (applied)", duty);
+    } else {
+        std::snprintf(reply, sizeof(reply), "open loop duty %d%%", duty);
+    }
+    return {util::ResultCode::Ok, std::string_view(reply, std::strlen(reply))};
+}
+
+util::Result fan_drive_on()
+{
+#if !CONFIG_APP_FAN_ENABLE
+    return {util::ResultCode::Ok, "fan drive disabled in this build"};
+#else
+    if (!s_hw_ok) {
+        return {util::ResultCode::ErrStorage, "fan hardware unavailable"};
+    }
+    s_core.integrator = 0.0f;
+    s_core.stall_latched = false;
+    s_core.stall_samples = 0;
+    s_core.state = static_cast<fan_core::DriveState>(FanDriveState::Running);
+    s_drive_enabled = true;
+    fan_core::enable_ramp(s_core); /* resume the stored setting via soft start */
+    return {util::ResultCode::Ok, "fan drive enabled"};
+#endif
+}
+
+util::Result fan_drive_off()
+{
+#if !CONFIG_APP_FAN_ENABLE
+    return {util::ResultCode::Ok, "fan drive disabled in this build"};
+#else
+    if (!s_hw_ok) {
+        return {util::ResultCode::ErrStorage, "fan hardware unavailable"};
+    }
+    s_drive_enabled = false;
+    fan_core::stop_drive(s_core); /* duty 0; runtime only, never persisted */
+    fan_drive_apply(0);           /* keep the timer running for an instant restart */
+    return {util::ResultCode::Ok, "fan drive stopped"};
+#endif
+}

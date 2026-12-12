@@ -1,0 +1,426 @@
+/* serial_bridge.cpp - UART2 bridge and history implementation
+ * (header/serial_bridge.hpp, SPEC-010).
+ *
+ * Exactly one component reads UART2 at any time (REQ-008-08): the always-on
+ * uart_reader task owns RX (history + forward path), the console bridge
+ * attaches to the forward path. The bridge never opens a second reader and
+ * never flushes UART2.
+ *
+ * The forward ring is mutex-guarded rather than lock-free: drop-oldest
+ * overflow needs shared index updates, which a strict SPSC ring cannot do
+ * safely. Hold times are bounded by one memcpy; at 115200 sustained (~120 B
+ * per 10 ms poll vs 4096 B capacity) the ring must not overflow anyway
+ * (REQ-008-08). Deviation reported in the implementation notes. */
+#include "serial_bridge.hpp"
+
+#include <atomic>
+#include <cstring>
+
+#include "config.hpp"
+#include "driver/uart.h"
+#include "esp_log.h"
+#include "esp_task_wdt.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "history_core.hpp"
+
+static const char *TAG = "bridge";
+
+namespace {
+
+constexpr int kUartNum = UART_NUM_2;
+constexpr std::size_t kIoChunk = 256;
+constexpr std::size_t kReplayChunk = 1024; /* replay chunking: 1 kB, no pacing */
+
+/* --- History ring (REQ-008-07) ----------------------------------------------
+ * Filled from boot, cleared on reboot, never written to NVS or flash. The
+ * reader task writes, the SSH task takes a snapshot at bridge start; the
+ * lock is held only for buffer manipulation. */
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+
+std::uint8_t s_history_lines[config::kHistoryBytes];
+std::uint8_t s_history_partial[config::kHistoryMaxLine];
+history_core::History s_history(s_history_lines, config::kHistoryBytes, s_history_partial,
+                                config::kHistoryMaxLine);
+StaticSemaphore_t s_history_mutex_buffer;
+SemaphoreHandle_t s_history_mutex = nullptr;
+
+void history_append(const std::uint8_t *data, std::size_t len)
+{
+    xSemaphoreTake(s_history_mutex, portMAX_DELAY);
+    s_history.append(data, len);
+    xSemaphoreGive(s_history_mutex);
+}
+
+#endif /* CONFIG_APP_RPI_HISTORY_ENABLE */
+
+/* --- Forward ring (SPSC: producer = uart_reader, consumer = bridge) -------- */
+
+struct ForwardRing {
+    std::uint8_t buf[config::kBridgeRingBytes]; /* power of two */
+    std::size_t head = 0;
+    std::size_t tail = 0;
+};
+ForwardRing s_forward;
+StaticSemaphore_t s_forward_mutex_buffer;
+SemaphoreHandle_t s_forward_mutex = nullptr;
+std::atomic<bool> s_bridge_attached{false};
+bool s_overflow_logged = false;
+
+void forward_push(const std::uint8_t *data, std::size_t len)
+{
+    if (!s_bridge_attached.load(std::memory_order_acquire)) {
+        return; /* no consumer: the history ring keeps the bytes */
+    }
+    xSemaphoreTake(s_forward_mutex, portMAX_DELAY);
+    const std::size_t cap = config::kBridgeRingBytes;
+    const std::size_t used = s_forward.head - s_forward.tail;
+    bool overflow = false;
+    if (len >= cap) {
+        /* Chunk as large as the ring: keep its most recent bytes. */
+        s_forward.tail = s_forward.head;
+        overflow = true;
+    } else if (used + len > cap) {
+        /* On overflow the oldest chunk is dropped (and logged on UART0). */
+        const std::size_t drop = used + len - cap;
+        s_forward.tail += drop;
+        overflow = true;
+    }
+    for (std::size_t i = 0; i < len; ++i) {
+        s_forward.buf[(s_forward.head + i) & (cap - 1)] = data[i];
+    }
+    s_forward.head += len;
+    xSemaphoreGive(s_forward_mutex);
+
+    if (overflow && !s_overflow_logged) {
+        s_overflow_logged = true;
+        ESP_LOGW(TAG, "forward ring overflow; oldest data dropped");
+    } else if (!overflow) {
+        s_overflow_logged = false;
+    }
+}
+
+std::size_t forward_pop(std::uint8_t *out, std::size_t cap)
+{
+    xSemaphoreTake(s_forward_mutex, portMAX_DELAY);
+    const std::size_t ring_cap = config::kBridgeRingBytes;
+    const std::size_t avail = s_forward.head - s_forward.tail;
+    const std::size_t n = (avail < cap) ? avail : cap;
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i] = s_forward.buf[(s_forward.tail + i) & (ring_cap - 1)];
+    }
+    s_forward.tail += n;
+    xSemaphoreGive(s_forward_mutex);
+    return n;
+}
+
+/* --- Transport abstraction (REQ-008-06, REQ-010-06) -------------------------
+ * Read/available/write behind the reader and the bridge: the real
+ * implementation wraps the UART2 driver; the stub (CONFIG_APP_QEMU_TEST only)
+ * accepts synthetic bytes from the qemu_uart_feed test command. */
+
+class Transport {
+public:
+    virtual ~Transport() = default;
+    /* Non-blocking: returns the bytes read (0 when none pending). */
+    virtual std::size_t read(std::uint8_t *out, std::size_t cap) = 0;
+    /* UART2 TX; false on error. */
+    virtual bool write(const std::uint8_t *data, std::size_t len) = 0;
+};
+
+class UartTransport : public Transport {
+public:
+    std::size_t read(std::uint8_t *out, std::size_t cap) override
+    {
+        const int n = uart_read_bytes(static_cast<uart_port_t>(kUartNum), out, cap, 0);
+        return (n > 0) ? static_cast<std::size_t>(n) : 0;
+    }
+    bool write(const std::uint8_t *data, std::size_t len) override
+    {
+        return uart_write_bytes(static_cast<uart_port_t>(kUartNum), data,
+                                static_cast<int>(len)) == static_cast<int>(len);
+    }
+};
+
+UartTransport s_uart;
+
+#if CONFIG_APP_QEMU_TEST
+/* Stub transport: fed by serial_bridge_qemu_feed(); TX is discarded (the QEMU
+ * test observes the channel side). Ring semantics like the forward ring. */
+class StubTransport : public Transport {
+public:
+    StubTransport()
+    {
+        /* A static binary semaphore starts taken; give it once so it behaves
+         * like an available mutex. Creation happens in static initialization,
+         * before the scheduler runs. */
+        if (s_mutex != nullptr) {
+            xSemaphoreGive(s_mutex);
+        }
+    }
+
+    std::size_t read(std::uint8_t *out, std::size_t cap) override
+    {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        const std::size_t avail = head_ - tail_;
+        const std::size_t n = (avail < cap) ? avail : cap;
+        for (std::size_t i = 0; i < n; ++i) {
+            out[i] = buf_[(tail_ + i) & (kCap - 1)];
+        }
+        tail_ += n;
+        xSemaphoreGive(s_mutex);
+        return n;
+    }
+    bool write(const std::uint8_t *, std::size_t) override { return true; }
+
+    bool push(const std::uint8_t *data, std::size_t len)
+    {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        const std::size_t used = head_ - tail_;
+        if (used + len > kCap) {
+            tail_ += used + len - kCap; /* drop oldest */
+        }
+        for (std::size_t i = 0; i < len; ++i) {
+            buf_[(head_ + i) & (kCap - 1)] = data[i];
+        }
+        head_ += len;
+        xSemaphoreGive(s_mutex);
+        return true;
+    }
+
+private:
+    static constexpr std::size_t kCap = 4096;
+    std::uint8_t buf_[kCap];
+    std::size_t head_ = 0;
+    std::size_t tail_ = 0;
+    StaticSemaphore_t mutex_buffer_;
+    SemaphoreHandle_t s_mutex = xSemaphoreCreateBinaryStatic(&mutex_buffer_);
+};
+
+StubTransport s_stub;
+#endif /* CONFIG_APP_QEMU_TEST */
+
+Transport &transport()
+{
+#if CONFIG_APP_QEMU_TEST
+    return s_stub;
+#else
+    return s_uart;
+#endif
+}
+
+/* --- UART2 driver ----------------------------------------------------------- */
+
+esp_err_t uart_driver_install_shared()
+{
+    const uart_config_t cfg = {
+        .baud_rate = config::kRpiBaud,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .rx_flow_ctrl_thresh = 0,
+        .source_clk = UART_SCLK_DEFAULT,
+        .flags = {},
+    };
+    esp_err_t err = uart_driver_install(static_cast<uart_port_t>(kUartNum),
+                                        static_cast<int>(config::kRpiRxBuffer),
+                                        512 /* TX ring */, 0 /* queue_size */, nullptr, 0);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = uart_param_config(static_cast<uart_port_t>(kUartNum), &cfg);
+    if (err != ESP_OK) {
+        uart_driver_delete(static_cast<uart_port_t>(kUartNum));
+        return err;
+    }
+    /* IO16 = ESP RXD2 (RPI_TX), IO17 = ESP TXD2 (RPI_RX), no flow control. */
+    return uart_set_pin(static_cast<uart_port_t>(kUartNum), config::kRpiTxGpio,
+                        config::kRpiRxGpio, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+}
+
+/* --- Reader task (REQ-008-08) ------------------------------------------------ */
+
+StackType_t s_reader_stack[3072 / sizeof(StackType_t)];
+StaticTask_t s_reader_tcb;
+
+void uart_reader_task(void *)
+{
+    esp_task_wdt_add(nullptr);
+    std::uint8_t buf[kIoChunk];
+    while (true) {
+        /* Drain until empty each poll; never blocks, never writes to UART2,
+         * never logs to UART2; a UART error is logged on UART0 and the reader
+         * recovers without terminating. */
+        std::size_t n = transport().read(buf, sizeof(buf));
+        while (n > 0) {
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+            history_append(buf, n);
+#endif
+            forward_push(buf, n);
+            n = transport().read(buf, sizeof(buf));
+        }
+        vTaskDelay(pdMS_TO_TICKS(config::kHistoryPollMs));
+        esp_task_wdt_reset();
+    }
+}
+
+} /* anonymous namespace */
+
+esp_err_t uart_reader_start()
+{
+#if !CONFIG_APP_RPI_HISTORY_ENABLE
+    /* Degraded mode: no task, no RAM cost; the console bridge owns RX for its
+     * duration only (REQ-008-08). */
+    return ESP_OK;
+#else
+    s_history_mutex = xSemaphoreCreateBinaryStatic(&s_history_mutex_buffer);
+    s_forward_mutex = xSemaphoreCreateBinaryStatic(&s_forward_mutex_buffer);
+    if (s_history_mutex == nullptr || s_forward_mutex == nullptr) {
+        return ESP_FAIL;
+    }
+    /* Static binary semaphores start taken; give them once so they behave
+     * like available mutexes. */
+    xSemaphoreGive(s_history_mutex);
+    xSemaphoreGive(s_forward_mutex);
+
+    const esp_err_t err = uart_driver_install_shared();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "UART2 driver install failed: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    if (xTaskCreateStatic(&uart_reader_task, "uart_reader",
+                          sizeof(s_reader_stack) / sizeof(StackType_t), nullptr, 3,
+                          s_reader_stack, &s_reader_tcb) == nullptr) {
+        ESP_LOGE(TAG, "uart_reader task creation failed");
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "UART2 history reader started (%u B history, %u ms poll)",
+             static_cast<unsigned>(config::kHistoryBytes),
+             static_cast<unsigned>(config::kHistoryPollMs));
+    return ESP_OK;
+#endif
+}
+
+void bridge_attach()
+{
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    s_bridge_attached.store(true, std::memory_order_release);
+#else
+    /* Degraded mode: the bridge owns RX for its duration only. */
+    const esp_err_t err = uart_driver_install_shared();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "UART2 driver install failed: %s", esp_err_to_name(err));
+        return;
+    }
+    s_bridge_attached.store(true, std::memory_order_release);
+#endif
+}
+
+void bridge_detach()
+{
+    s_bridge_attached.store(false, std::memory_order_release);
+#if !CONFIG_APP_RPI_HISTORY_ENABLE
+    uart_driver_delete(static_cast<uart_port_t>(kUartNum));
+#endif
+}
+
+void serial_bridge_run(util::SshChannel &ch, BridgeResult &out)
+{
+    out = BridgeResult::Eof;
+
+    /* Entry: the history snapshot is written to the channel before live
+     * bytes, so the session never starts with a blank screen. Byte-exact and
+     * unlabelled - no marker, separator, prefix or trailing text (the client
+     * cannot tell replayed from live output; documented limitation). */
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    {
+        static std::uint8_t snapshot[config::kHistoryBytes + config::kHistoryMaxLine];
+        xSemaphoreTake(s_history_mutex, portMAX_DELAY);
+        const std::size_t snap_len = s_history.snapshot(snapshot, sizeof(snapshot));
+        xSemaphoreGive(s_history_mutex);
+        std::size_t off = 0;
+        while (off < snap_len) {
+            const std::size_t n = (snap_len - off < kReplayChunk) ? (snap_len - off)
+                                                                  : kReplayChunk;
+            if (!ch.write_stdout(std::string_view(reinterpret_cast<const char *>(snapshot + off), n))) {
+                out = BridgeResult::Disconnect;
+                bridge_detach();
+                ESP_LOGI(TAG, "bridge closed (disconnect)");
+                return;
+            }
+            off += n;
+        }
+    }
+#endif
+
+    bridge_attach();
+
+    /* Loop: 5-10 ms polling, short timeouts, never blocking. One-way latency
+     * <= 50 ms (NFR-000-07); raw transparency: no CR/LF translation, no echo,
+     * no line editing, no banner injected into the bridged stream. */
+    while (true) {
+        /* Channel input -> UART2. The escape is detected only on these bytes
+         * (2026-12-12 decision): replayed and live Pi output is never
+         * scanned, so a 0x1D inside the history simply displays. */
+        std::uint8_t in[kIoChunk];
+        const std::size_t n = ch.read_input(in, sizeof(in));
+        bool escaped = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (in[i] == config::kBridgeEscape) {
+                escaped = true;
+                break;
+            }
+        }
+        if (escaped) {
+            out = BridgeResult::Escape;
+            break;
+        }
+        if (n > 0 && !transport().write(in, n)) {
+            out = BridgeResult::UartError;
+            break;
+        }
+
+        /* Pi output -> channel. History-enabled mode: the forward ring (the
+         * reader task fills it). Degraded mode: read UART2 directly - the
+         * bridge owns RX for its duration (REQ-008-08). */
+        std::uint8_t fwd[kIoChunk];
+        std::size_t m = 0;
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+        m = forward_pop(fwd, sizeof(fwd));
+#else
+        m = transport().read(fwd, sizeof(fwd));
+#endif
+        if (m > 0 &&
+            !ch.write_stdout(std::string_view(reinterpret_cast<const char *>(fwd), m))) {
+            out = BridgeResult::Disconnect;
+            break;
+        }
+
+        /* Other terminations: channel close/EOF, SSH disconnect. */
+        if (ch.is_eof()) {
+            out = BridgeResult::Eof;
+            break;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(5));
+        esp_task_wdt_reset(); /* the bridge runs inside the SSH task */
+    }
+
+    /* Exit: log on UART0 (never UART2); the bridge never flushes UART2 - the
+     * continuous reader keeps draining it; UART2 TX returns to idle-high via
+     * the driver. */
+    bridge_detach();
+    static const char *const reasons[] = {"escape", "eof", "disconnect", "uart error"};
+    ESP_LOGI(TAG, "bridge closed (%s)", reasons[static_cast<int>(out)]);
+}
+
+#if CONFIG_APP_QEMU_TEST
+bool serial_bridge_qemu_feed(const std::uint8_t *data, std::size_t len)
+{
+    return s_stub.push(data, len);
+}
+#endif

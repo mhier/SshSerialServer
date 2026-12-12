@@ -10,7 +10,7 @@
 The firmware is a native **ESP-IDF 5.x CMake project** living in `firmware/`,
 written in **modern C++** (`.cpp`/`.hpp`, see `NFR-000-13`) with the ESP-IDF C
 APIs used natively (`esp_wifi`, `esp_eth`, `esp_netif`, `esp_ota`,
-`esp_partition`, `nvs_flash`, LEDC, PCNT, UART, LittleFS, mDNS). No Arduino core,
+`esp_partition`, `nvs_flash`, LEDC, PCNT, UART, LittleFS). No Arduino core,
 no Arduino-ESP32 component, no `main/` directory, no hand-rolled C-style code.
 
 **Traceability:** project `README.md`; `NFR-000-13` / `SPEC-000` (language
@@ -43,7 +43,7 @@ assignments); `REQ-007`, `REQ-009`.
 
 ## REQ-001-04 — Untouched board facilities (Will not implement)
 
-`EXT1–4` (IO32–IO35 on the DNP `J9`) are not implemented and remain unused.
+`EXT1–4` (IO32/IO33/IO25/IO23 on the DNP `J9`) are not implemented and remain unused.
 `J4` (reset), `C4` (tacho filter, DNP) are not driven by firmware. No KiCad
 changes are part of this deliverable.
 
@@ -52,9 +52,13 @@ changes are part of this deliverable.
 - The device is installed in a 5 V/12 V appliance (JST XH `POWER_IN`), with a
   Raspberry Pi attached via `RPI_CONSOLE`, `RPI_PWR_BTN` and `RPI_BOOT_SEL`.
 - Normal operation is headless: the ESP32 is reached over the network via SSH
-  (hostname `<hostname>.local` via mDNS or its IP).
+  (hostname resolved through the local DNS server - a DHCP reservation plus an
+  A record - or its raw IP, which is logged at boot; no mDNS, see
+  `REQ-002-08`).
 - The Raspberry Pi's own serial console is the payload of the `console`
-  command; the ESP32 is transparent in that path.
+  command; the ESP32 is transparent in that path. The `RPI_PWR_BTN` connector
+  attaches, on the Pi side, across the Pi's power-button input (Raspberry Pi 5:
+  the J2 pads, electrically parallel to the onboard button).
 
 ## REQ-001-06 — Roles and usage scenarios (Must)
 

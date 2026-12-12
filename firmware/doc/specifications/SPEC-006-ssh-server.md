@@ -1,0 +1,98 @@
+# SPEC-006 - ssh_server (SSH server and authentication)
+
+**Classes:** `SshServer`
+**Synopsis:** the wolfSSH server task: accept loop, public-key-only
+authentication against the keyring, channel-request routing (shell/exec/scp/
+subsystem/pty) and leak-free per-session cleanup.
+**Implements:** `REQ-003-01` ... `REQ-003-07`, `REQ-010-05`, `REQ-005-01`.
+**Status:** Not Started (finalised 2026-12-12)
+
+---
+
+## Object lifecycle
+
+One statically created FreeRTOS task (priority 7, stack 8192 B, `SPEC-002`),
+started at boot step 5 (`REQ-002-01`). It runs the accept loop until reset.
+Exactly one session is served at a time (wolfSSH is blocking,
+`REQ-003-05`); a fresh `WOLFSSH_CTX` is built per session so `hostkey regen`
+takes effect from the next handshake.
+
+## Dependencies
+
+- External: `wolfssl__wolfssh` (1.4.20), lwIP sockets.
+- Internal: `netif` (listen socket, link info), `hostkey` (PEM, fingerprint),
+  `keyring` (auth match), `ssh_commands`/`ssh_help` (dispatch, banner),
+  `ota_scp_sink` (scp routing), `serial_bridge` (console command), `config`.
+- Dependents: none (terminal module; `app_main` only starts it).
+
+## Public interface description
+
+`header/ssh_server.hpp`:
+
+- `void ssh_server_start()` - creates the static task and the listen socket
+  (via `netif_create_listen_socket(CONFIG_APP_SSH_PORT)`). Fatal on failure
+  (`REQ-002-01` step 5).
+
+No other API: the module is a self-contained task.
+
+## Internal interface description
+
+- `void ssh_server_handle_session(int fd)` - the per-connection pipeline
+  below; runs in the task, owns the session for its whole duration.
+
+## Private function description
+
+- `setup_ctx()` - `wolfSSH_CTX_new(SERVER)`; host key via
+  `wolfSSH_CTX_UsePrivateKey_buffer(hostkey_pem())`;
+  `wolfSSH_SetUserAuthTypes(WOLFSSH_USERAUTH_PUBLICKEY)` only
+  (`REQ-003-03`, `NFR-000-01`).
+- `public_key_check_cb()` - the `wolfSSH_CTX_SetPublicKeyCheck` callback:
+  username must equal `CONFIG_APP_SSH_USER`, and the offered wire-format blob
+  must satisfy `keyring_matches()` (decoded-blob comparison, no origin
+  distinction). Every rejection logs the offered key type and its SHA256
+  fingerprint (`REQ-003-03`).
+- `request_loop()` - dispatches channel requests (`REQ-003-04`):
+  - no exec command + shell / interactive: prints banner + help (`ssh_help`),
+    closes the channel with exit status 0 (`REQ-005-01`);
+  - `exec` with scp (`scp -t ...`): routed to `ota_scp_run()` (SPEC-008);
+    wolfSSH auto-detects the SCP command;
+  - `exec`, other: `ssh_commands::dispatch()` (SPEC-007), exit status on
+    close;
+  - `subsystem`: always answered with failure (no SFTP);
+  - `pty-req`: accepted and ignored (no terminal emulation);
+  - unknown: answered with failure, never left hanging (want-reply semantics
+    honoured).
+
+- `session_cleanup()` - RAII release of session, context and socket; logs
+  `session closed (<reason>), free heap: <n>` (the heap figure feeds the
+  `REQ-003-07` stability check); on a bridge session it releases the bridge
+  first (SPEC-010) and never flushes UART2.
+
+## Implementation
+
+- Accept loop: `select()` on the listen fd with a 1 s timeout (`REQ-010-05`);
+  on timeout while the link is down it retries without spinning and logs at a
+  low rate. The listen backlog is 1 (`SPEC-003`), so a second connection waits
+  at TCP level until the first session ends; each accept and each session end
+  is logged, which is the `REQ-003-05` "queued/refused" record.
+- Handshake, key-exchange or auth errors close the session and return to the
+  accept loop; the task never terminates and never leaks the `WOLFSSH*`
+  session, the socket, or the memory of an aborted SCP/OTA transfer
+  (`REQ-003-07`).
+- A client disconnect at any point (handshake, auth, bridge, upload) leaves
+  the device consistent: no slot switch, bridge released, UART2 untouched
+  (`REQ-003-07`, `REQ-006-06`).
+- The bridge (`console`) is a long-running action inside this task; its loop
+  keeps servicing the socket and the watchdog (`REQ-005-07`, SPEC-010).
+- The identification string is the stock wolfSSH one (`SSH-2.0-wolfSSH_<ver>`);
+  the banner never leaks the PSK, a seed key or any other secret
+  (`REQ-003-06`).
+
+## Tests
+
+- QEMU-01/02 (boot, persistence), QEMU-03 (valid key accepted, wrong key and
+  password/keyboard-interactive refused, exec dispatch, exit statuses, every
+  former menu action answered), QEMU-04 (key commands), QEMU-05/06 (scp
+  routing, corrupt image), QEMU-09/11 (bridge sessions), plus the repeated
+  connect/disconnect heap-stability loop (`REQ-003-07` acceptance)
+  (`SPEC-012`).

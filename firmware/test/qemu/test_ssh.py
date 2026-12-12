@@ -1,0 +1,88 @@
+"""QEMU-03 (SSH auth with a real client) and QEMU-04 (key commands) -
+SPEC-012."""
+
+import re
+import subprocess
+
+from conftest import ssh_run  # noqa: F401
+
+
+def test_ssh_auth(qemu, client_key):  # noqa: ARG001
+    """QEMU-03: host ssh with the bootstrap key -> help, status, fan; wrong
+    key rejected; password/keyboard-interactive refused; every former menu
+    action answered by its exec command; exit statuses; hostkey
+    fp/regen round trip. Covers REQ-003-03/04/06, REQ-005."""
+    # Valid key: the basic commands answer.
+    for cmd in ("help", "status", "fan"):
+        result = ssh_run(client_key, qemu.port, cmd)
+        assert result.returncode == 0, f"{cmd} failed: {result.stderr}"
+    help_out = ssh_run(client_key, qemu.port, "help").stdout
+    assert "ESP32 Serial Console" in help_out
+    assert "scp -P" in help_out, "the scp line is part of the help text"
+
+    # A wrong key is rejected.
+    wrong = client_key.with_name("wrong_key")
+    if not wrong.exists():
+        subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(wrong), "-q"],
+                       check=True)
+    result = ssh_run(wrong, qemu.port, "status")
+    assert result.returncode != 0, "wrong key accepted"
+
+    # Password / keyboard-interactive auth is refused.
+    result = ssh_run(client_key, qemu.port, "status",
+                     extra_opts=["-o", "PreferredAuthentications=password"])
+    assert result.returncode != 0, "password auth accepted"
+    result = ssh_run(client_key, qemu.port, "status",
+                     extra_opts=["-o", "PreferredAuthentications=keyboard-interactive"])
+    assert result.returncode != 0, "keyboard-interactive auth accepted"
+
+    # Every former menu action is answered by its exec command (REQ-005-03).
+    # (console/restart/recovery are covered by their own tests; here the
+    # remaining actions plus the exit statuses.)
+    assert ssh_run(client_key, qemu.port, "exit").returncode == 0
+    assert ssh_run(client_key, qemu.port, "quit").returncode == 0
+    assert ssh_run(client_key, qemu.port, "?").returncode == 0
+    unknown = ssh_run(client_key, qemu.port, "frobnicate")
+    assert unknown.returncode != 0, "unknown command must exit non-zero"
+
+    # hostkey fp / regen round trip.
+    fp1 = ssh_run(client_key, qemu.port, "hostkey fp").stdout.strip()
+    assert re.match(r"SHA256:[A-Za-z0-9+/]+$", fp1), fp1
+    assert ssh_run(client_key, qemu.port, "hostkey regen").returncode == 0
+    fp2 = ssh_run(client_key, qemu.port, "hostkey fp").stdout.strip()
+    assert fp1 != fp2, "hostkey regen did not rotate the key"
+
+
+def test_key_commands(qemu, client_key, tmp_path):  # noqa: ARG001
+    """QEMU-04: log in with the only key -> key remove <own> and key clear
+    yes are refused; add an Ed25519 key -> log in with it -> remove the
+    previously used key (allowed) -> the original key is rejected afterwards.
+    Covers REQ-004-05/06."""
+    # The only key is the session key: both removals are refused.
+    own_fp = ssh_run(client_key, qemu.port, "hostkey fp").stdout.strip()
+    result = ssh_run(client_key, qemu.port, "key list")
+    assert own_fp in result.stdout
+
+    refused = ssh_run(client_key, qemu.port, f"key remove {own_fp}")
+    assert refused.returncode != 0, "removing the session's own key must be refused"
+    refused = ssh_run(client_key, qemu.port, "key clear yes")
+    assert refused.returncode != 0 or "session key kept" in refused.stdout, \
+        "key clear must keep the session key"
+
+    # Add a second key and log in with it.
+    extra = tmp_path / "key2"
+    subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "key2@test",
+                    "-f", str(extra), "-q"], check=True)
+    line = extra.with_suffix(".pub").read_text().strip()
+    added = ssh_run(client_key, qemu.port, f"key add '{line}'")
+    assert added.returncode == 0, added.stderr
+    assert "added #" in added.stdout
+
+    # From the second key's session, the first key can be removed.
+    fp1 = ssh_run(client_key, qemu.port, "hostkey fp").stdout.strip()
+    removed = ssh_run(extra, qemu.port, f"key remove {fp1}")
+    assert removed.returncode == 0, removed.stderr
+
+    # The original key is rejected afterwards; the second key still works.
+    assert ssh_run(client_key, qemu.port, "status").returncode != 0
+    assert ssh_run(extra, qemu.port, "status").returncode == 0

@@ -36,14 +36,15 @@ The fan has exactly **two modes**, and the mode is part of the persisted setting
 | Mode | Behaviour | Commanded duty |
 |---|---|---|
 | `open` | **open loop** — fixed duty cycle, no feedback; RPM is only measured and reported | the stored fixed duty |
-| `closed` | **closed loop** — PI(D) regulates the measured RPM to the stored setpoint | the controller output |
+| `closed` | **closed loop** — PI regulates the measured RPM to the stored setpoint | the controller output |
 
 - **Open loop** is the simplest mode and the **first-boot default**
   (`REQ-009-06`): no controller, no integrator, no windup, no dependence on
   feedback. It must work even with the tacho absent, disconnected or stalled —
   that is its purpose (bring-up, diagnosis, cooling a fan whose tacho is
   unavailable).
-- **Closed loop** uses the PI(D) controller:
+- **Closed loop** uses the **PI** controller (no derivative term, decision
+  2026-12-12):
   - **loop rate 10 Hz — identical to the tacho sample rate**
     (`CONFIG_APP_FAN_LOOP_HZ`, default 10, derived from / equal to the measurement
     window). One iteration = one new RPM sample; no interpolation between samples
@@ -92,7 +93,7 @@ The fan has exactly **two modes**, and the mode is part of the persisted setting
   stops integrating and commands **duty 0**, sets `fan_state = stall`, logs it and
   reports it in `status`. After `CONFIG_APP_FAN_STALL_RETRY_MS` (default
   ≈2000 ms) it restarts the drive: duty 0 → operating point through the normal
-  soft-start ramp (`REQ-009-04`), then the PI(D) loop resumes. If the fan stalls
+  soft-start ramp (`REQ-009-04`), then the PI loop resumes. If the fan stalls
   again the cycle repeats — the retry loop is deliberately **unbounded** (it
   never gives up), because an unattended device must keep attempting to cool.
 - A stalled *or absent* tacho signal must never be able to drive duty to 100 %
@@ -169,9 +170,9 @@ where the fan task itself is disabled (`CONFIG_APP_FAN_ENABLE=n`, `REQ-009-07`).
   against a reference, the open-loop duty→RPM curve (also used to sanity-check the
   closed-loop gains), stall behaviour with the fan blocked, inrush into L1.
 - The control-loop maths must be unit-testable in isolation (pure functions for
-  PI(D) step, clamps and RPM conversion) with the 100 ms sample time as an
+  the PI step, clamps and RPM conversion) with the 100 ms sample time as an
   explicit parameter. An **automated host-side unit test** for these functions is
   a required part of this deliverable (runs on the developer host, no fan, no
   target), so the loop logic is verified without hardware. Test vectors must
-  cover: proportional-only response, integral windup clamp, derivative behaviour,
-  and the duty/RPM conversions.
+  cover: proportional-only response, integral windup clamp, the duty/RPM
+  conversions, the soft-start ramp and the stall/retry state transitions.

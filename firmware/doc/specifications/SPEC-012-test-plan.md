@@ -1,0 +1,99 @@
+# SPEC-012 - Test Plan (host unit tests + QEMU smoke tests)
+
+**Classes:** none (test executables and the QEMU test harness)
+**Synopsis:** the two verification layers: Catch2 host unit tests for the
+pure cores and pytest-embedded QEMU smoke tests for the integrated firmware.
+**Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
+**Status:** Not Started (finalised 2026-12-12)
+
+---
+
+## Host unit tests (`firmware/test/host/`)
+
+- Harness: **Catch2 v2.13.10**, single header, vendored at
+  `test/host/catch.hpp` (2026-12-12 decision); built with the system g++
+  (C++20) by a small standalone `test/host/CMakeLists.txt`. That file is
+  **not** part of the firmware build - the "exactly two CMakeLists.txt" rule
+  (`REQ-011-01`, `SPEC-001-01`) covers the IDF build only.
+- No ESP-IDF anywhere: the include path is limited to the pure cores
+  (`src/fan_core.hpp`, `src/keyring_core.hpp`, `src/history_core.hpp`,
+  `src/rpi_seq.hpp`, the command-parser core and `header/util.hpp`); the
+  build fails if an ESP-IDF header leaks into them (`NFR-000-08`
+  portability).
+- One test executable `host_tests`; every test case names the requirement IDs
+  it covers (`REQ-012-04`). Exit code = pass/fail; runnable in seconds, in
+  parallel with the QEMU suite.
+
+### Test areas
+
+| Area | Vectors | Covers |
+|---|---|---|
+| `fan_core` | proportional-only response; integral windup clamp (conditional integration); duty/RPM conversions (pulses/window -> RPM, percent -> LEDC duty); soft-start ramp (monotonic 0 -> operating point, exempt minimum, interruption by off/mode change/new setpoint/stall); stall FSM (detect -> duty 0 -> retry wait -> soft-start restart, unbounded; open-loop detect-but-no-action); clamps 5...90 with applied-value reporting; setpoint bounds 100...5000 rejection | `REQ-009-03/04/05/08` |
+| `keyring_core` | authorized_keys line parsing for every accepted type (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`); explicit rejection of `sk-*`, `ssh-dss` and malformed lines (bad base64, algorithm-string mismatch, bad inner length); fingerprint format (`SHA256:` + unpadded Base64); duplicate detection; NVS-blob encode/decode round trip | `REQ-004-02/03/04/07` |
+| command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07` |
+| `history_core` | LF-delimited lines (CR alone does not split); overflow drops oldest complete lines; over-long line keeps newest bytes; unterminated trailing line kept as-is; snapshot byte-exact and unlabelled | `REQ-008-07` |
+| `rpi_seq` | restart/recovery transition order and timing on a fake clock (hard-off hold, off-wait, on-press, settle, BOOT_SEL release); single-sequence guard | `REQ-007-02/03/04` |
+
+## QEMU smoke tests (`firmware/test/qemu/`)
+
+- Harness: **pytest + pytest-embedded-qemu** (`--embedded-services qemu`);
+  the documented fallback is a plain shell/regex harness over `idf.py qemu`
+  if that wiring proves unsuitable (`REQ-012-01`).
+- Prerequisites: ESP-IDF, the latest 5.x at implementation time (`SPEC-001-03`)
+  plus `python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`.
+- Emulated features used: CPU, UART, NOR flash (+MMU), eFuse, RNG, AES/SHA,
+  timers, LEDC, OpenCores Ethernet. Never relied on: Wi-Fi, GPIO matrix,
+  PCNT, RMT, I2C, I2S, SPI, USB (`REQ-012-01`).
+
+### Images and helpers
+
+- v1 = default build (`sdkconfig.defaults`).
+- v2 = build with `FW_VERSION_OVERRIDE=v2-test` (`REQ-002-07`), so the version
+  string differs and the running slot is provable.
+- v2r = rollback-test image (`sdkconfig.defaults.qemu` +
+  `CONFIG_APP_MARK_VALID_DISABLE=y`).
+- Helper scripts merge a second image into the other OTA slot
+  (`esptool.py merge_bin`, `parttool.py write_partition`) and produce the
+  per-test flash image (`REQ-006-07`, `REQ-012-01`).
+- QEMU start: `idf.py qemu` with `--flash-file <img>` and `--qemu-extra-args`
+  for the user-mode OpenCores NIC plus host forwarding (host port 2222 ->
+  guest port 22); the exact invocation is documented in `firmware/README.md`
+  and used by the tests (`REQ-010-03`).
+- Client keys: each test session generates an ephemeral Ed25519 keypair with
+  `ssh-keygen` into the run directory; the test images are built with
+  `CONFIG_APP_SSH_ROOT_KEY` = the generated public line; known-hosts handling
+  via `-o UserKnownHostsFile=<run>/known_hosts -o StrictHostKeyChecking=accept-new`.
+  No private key is ever committed (`SPEC-001-08`).
+- Timing: boot timeout >= 5 s, longer only for scp/rollback cases
+  (`REQ-012-05`); fresh flash image per run unless the test checks
+  persistence; no manual steps, no fixed host IP beyond the QEMU user-mode
+  network (`REQ-012-05`).
+
+### Test cases
+
+| # | Test | Method / assertions | Covers |
+|---|---|---|---|
+| QEMU-01 | Boot smoke | fresh image: NVS init, LittleFS mount, host-key generation + fingerprint on UART0, SSH listening on the emulated Ethernet | `REQ-002-01/03/04`, `REQ-003-02`, `REQ-010-03` |
+| QEMU-02 | Persistence | re-run QEMU on the **same** flash file: identical host-key fingerprint, NVS keys from QEMU-04 still present, fan setting (set before the restart, e.g. `fan duty 30`) read back unchanged | `REQ-002-03`, `REQ-003-02`, `REQ-004-04`, `REQ-009-06` |
+| QEMU-03 | SSH auth (real client) | host `ssh` with the bootstrap key -> `help`, `status`, `fan`; wrong key rejected; `PreferredAuthentications=password`/`keyboard-interactive` refused; every former menu action answered by its exec command; exit statuses; `hostkey fp`/`hostkey regen` round trip | `REQ-003-03/04/06`, `REQ-005` |
+| QEMU-04 | Key commands | log in with the only key -> `key remove <own>` and `key clear yes` **refused**; add an Ed25519 key -> log in with it -> remove the previously used key (allowed) -> the original key is rejected afterwards | `REQ-004-05/06` |
+| QEMU-05 | scp -> OTA | `scp` the v2 image -> OTA write, `set_boot_partition`, reboot into v2 (version `v2-test` read from UART0) | `REQ-006-01/02/03/04` |
+| QEMU-06 | Corrupt image + wrong path | `scp` a truncated/garbage image -> `esp_ota_abort()`, v1 keeps running; `scp` to a path other than `/firmware.bin` -> rejected before any bytes are written | `REQ-006-01/03` |
+| QEMU-07 | Rollback | boot v2r (`CONFIG_APP_MARK_VALID_DISABLE=y`, logged loudly) -> bootloader rolls back to v1 (rollback lines in the boot log) | `REQ-006-04`, `REQ-002-05` |
+| QEMU-08 | eFuse sanity (optional, not pass/fail) | `idf.py qemu efuse-burn ...` / `--efuse-file` - future secure-boot configuration only | out of scope (`REQ-001-04`) |
+| QEMU-09 | Serial-bridge logic | first try `uart_set_loop_back()`; if the QEMU UART does not implement it, the stub transport (`CONFIG_APP_QEMU_TEST=y`) feeds the bridge via `qemu_uart_feed`; assert byte-exact round trip over the SSH channel and clean Ctrl-] termination | `REQ-008-02/04/06` |
+| QEMU-10 | Fan mode + setting (`CONFIG_APP_FAN_ENABLE=n` build) | fresh image: `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` -> restart -> `open`/`30`/`nvs`; `fan 900` -> restart -> `closed`/`fan_setpoint_rpm: 900`; `fan off` + restart -> the **stored** mode again; `fan duty 0` rejected; `fan duty 99` clamped to 90 with the applied value reported | `REQ-009-06/07` |
+| QEMU-11 | Serial history replay | stub transport: feed synthetic Pi bytes **before** any session exists -> `console` -> the fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds -> only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build -> `console` starts blank | `REQ-008-07/08` |
+| Heap loop | Session stability | repeated connect/disconnect (and an aborted scp) asserting stable free heap and no session leak | `REQ-003-07`, `NFR-000-06` |
+
+Mandatory pass/fail gate: QEMU-01...07, QEMU-09...11 and the heap loop.
+QEMU-08 is optional (`REQ-012-02`).
+
+## Traceability and reporting (`REQ-012-04`)
+
+- Every test case names the requirement IDs it covers; the mapping is kept in
+  `REQ-012` and updated when tests change.
+- A failing test therefore identifies the affected requirements directly.
+- Hardware-only items (Wi-Fi, RPi GPIO behaviour, fan PWM/tacho, real scp
+  over Wi-Fi, console electrical levels, real-history overflow, flash flow)
+  are the checklist in `REQ-012-03`, recorded in `firmware/README.md`.

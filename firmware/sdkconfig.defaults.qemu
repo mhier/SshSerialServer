@@ -1,0 +1,10 @@
+# QEMU test build additions (SPEC-001-07). Applied on top of
+# sdkconfig.defaults by the test/qemu/ helpers.
+
+CONFIG_APP_NET_BACKEND_QEMU_ETH=y
+CONFIG_ETH_USE_OPENETH=y
+CONFIG_APP_FAN_ENABLE=n
+
+# Rollback-test image only (v2r): health marking disabled so the bootloader
+# rolls back; logged loudly at boot.
+# CONFIG_APP_MARK_VALID_DISABLE=y

@@ -1,0 +1,147 @@
+/* test_commands_core.cpp - host unit tests for the pure exec-command parser
+ * (src/ssh_commands_core.hpp). Vectors per SPEC-012; requirement IDs per
+ * REQ-012-04. */
+#include "catch.hpp"
+#include "ssh_commands_core.hpp"
+
+#include <string>
+
+namespace {
+
+constexpr std::size_t kMaxLen = 512;
+
+cmd_core::Command parse(const std::string &command, bool qemu = false)
+{
+    return cmd_core::parse(command, kMaxLen, qemu);
+}
+
+} /* anonymous namespace */
+
+TEST_CASE("parser: empty command is help", "[REQ-005-01][REQ-005-02]")
+{
+    REQUIRE(parse("").verb == cmd_core::Verb::Help);
+    REQUIRE(parse("   \t ").verb == cmd_core::Verb::Help);
+    REQUIRE(parse("?").verb == cmd_core::Verb::Help);
+    REQUIRE(parse("help").verb == cmd_core::Verb::Help);
+    REQUIRE(parse("HELP").verb == cmd_core::Verb::Help);
+}
+
+TEST_CASE("parser: verbs are case-insensitive with whitespace tolerance",
+          "[REQ-005-02]")
+{
+    REQUIRE(parse("  Console  ").verb == cmd_core::Verb::Console);
+    REQUIRE(parse("serial").verb == cmd_core::Verb::Console);
+    REQUIRE(parse("SERIAL").verb == cmd_core::Verb::Console);
+    REQUIRE(parse("\trestart\t").verb == cmd_core::Verb::Restart);
+    REQUIRE(parse("Recovery").verb == cmd_core::Verb::Recovery);
+    REQUIRE(parse("STATUS").verb == cmd_core::Verb::Status);
+    REQUIRE(parse("  fan    duty   30  ").verb == cmd_core::Verb::Fan);
+    REQUIRE(parse("KEY LIST").verb == cmd_core::Verb::Key);
+    REQUIRE(parse("hostkey fp").verb == cmd_core::Verb::Hostkey);
+    REQUIRE(parse("Reboot").verb == cmd_core::Verb::Reboot);
+    REQUIRE(parse("exit").verb == cmd_core::Verb::Exit);
+    REQUIRE(parse("QUIT").verb == cmd_core::Verb::Exit);
+}
+
+TEST_CASE("parser: unknown verb is rejected with a non-zero status",
+          "[REQ-005-02][REQ-005-04]")
+{
+    const auto result = parse("frobnicate");
+    REQUIRE(result.verb == cmd_core::Verb::Unknown);
+    REQUIRE_FALSE(result.error.empty());
+    REQUIRE(result.exit_status != 0);
+}
+
+TEST_CASE("parser: fan sub-commands", "[REQ-005-02][REQ-009-06]")
+{
+    REQUIRE(parse("fan").fan_sub == cmd_core::FanSub::Show);
+    REQUIRE(parse("fan 900").fan_sub == cmd_core::FanSub::Closed);
+    REQUIRE(parse("fan 900").fan_rpm.value_or(0) == 900);
+    REQUIRE(parse("fan auto").fan_sub == cmd_core::FanSub::Closed);
+    REQUIRE_FALSE(parse("fan auto").fan_rpm.has_value());
+    REQUIRE(parse("fan auto 1200").fan_rpm.value_or(0) == 1200);
+    REQUIRE(parse("fan duty 30").fan_sub == cmd_core::FanSub::Open);
+    REQUIRE(parse("fan duty 30").fan_pct.value_or(0) == 30);
+    REQUIRE(parse("fan open").fan_sub == cmd_core::FanSub::Open);
+    REQUIRE_FALSE(parse("fan open").fan_pct.has_value());
+    REQUIRE(parse("fan open 80").fan_pct.value_or(0) == 80);
+    REQUIRE(parse("fan on").fan_sub == cmd_core::FanSub::On);
+    REQUIRE(parse("fan off").fan_sub == cmd_core::FanSub::Off);
+
+    /* Invalid sub-command / arguments. */
+    REQUIRE_FALSE(parse("fan bogus").error.empty());
+    REQUIRE(parse("fan bogus").exit_status != 0);
+    REQUIRE_FALSE(parse("fan duty abc").error.empty());
+    REQUIRE_FALSE(parse("fan 900 extra").error.empty());
+    REQUIRE_FALSE(parse("fan auto 1 2").error.empty());
+}
+
+TEST_CASE("parser: key sub-commands and quote stripping", "[REQ-004-05][REQ-005-02]")
+{
+    REQUIRE(parse("key list").key_sub == cmd_core::KeySub::List);
+    REQUIRE(parse("key add ssh-ed25519 AAAA c").key_sub == cmd_core::KeySub::Add);
+    REQUIRE(parse("key add ssh-ed25519 AAAA c").key_arg == "ssh-ed25519 AAAA c");
+    REQUIRE(parse("key remove 3").key_sub == cmd_core::KeySub::Remove);
+    REQUIRE(parse("key remove 3").key_arg == "3");
+    REQUIRE(parse("key remove SHA256:abcd").key_arg == "SHA256:abcd");
+    REQUIRE(parse("key clear yes").key_sub == cmd_core::KeySub::Clear);
+
+    /* Surrounding single/double quote pairs are stripped (ssh CLI quoting). */
+    REQUIRE(parse("key add 'ssh-ed25519 AAAA c'").key_arg == "ssh-ed25519 AAAA c");
+    REQUIRE(parse("key add \"ssh-ed25519 AAAA c\"").key_arg == "ssh-ed25519 AAAA c");
+    /* Mismatched quotes are kept verbatim. */
+    REQUIRE(parse("key add 'ssh-ed25519 AAAA c\"").key_arg == "'ssh-ed25519 AAAA c\"");
+
+    /* Rejections. */
+    REQUIRE_FALSE(parse("key").error.empty());
+    REQUIRE_FALSE(parse("key bogus").error.empty());
+    REQUIRE_FALSE(parse("key clear").error.empty());        /* missing yes */
+    REQUIRE_FALSE(parse("key clear no").error.empty());     /* wrong confirmation */
+    REQUIRE_FALSE(parse("key remove").error.empty());
+    REQUIRE_FALSE(parse("key remove 3 extra").error.empty());
+}
+
+TEST_CASE("parser: hostkey sub-commands", "[REQ-003-02]")
+{
+    REQUIRE(parse("hostkey fp").hostkey_sub == cmd_core::HostkeySub::Fp);
+    REQUIRE(parse("hostkey REGEN").hostkey_sub == cmd_core::HostkeySub::Regen);
+    REQUIRE_FALSE(parse("hostkey").error.empty());
+    REQUIRE_FALSE(parse("hostkey bogus").error.empty());
+    REQUIRE_FALSE(parse("hostkey fp extra").error.empty());
+}
+
+TEST_CASE("parser: no-argument commands reject extra arguments", "[REQ-005-02]")
+{
+    REQUIRE_FALSE(parse("status extra").error.empty());
+    REQUIRE_FALSE(parse("restart extra").error.empty());
+    REQUIRE_FALSE(parse("reboot now").error.empty());
+    REQUIRE_FALSE(parse("console all").error.empty());
+}
+
+TEST_CASE("parser: over-long commands are rejected with a clear error",
+          "[REQ-005-07]")
+{
+    const std::string long_command(600, 'x');
+    const auto result = parse(long_command);
+    REQUIRE_FALSE(result.error.empty());
+    REQUIRE(result.exit_status != 0);
+    /* Exactly at the cap is fine. */
+    const std::string at_cap(512, 'x');
+    REQUIRE_FALSE(parse(at_cap).error.empty()); /* unknown verb, not length */
+}
+
+TEST_CASE("parser: qemu_uart_feed is test-only", "[REQ-010-06]")
+{
+    REQUIRE_FALSE(parse("qemu_uart_feed 48656c6c6f").verb == cmd_core::Verb::QemuUartFeed);
+    REQUIRE(parse("qemu_uart_feed 48656c6c6f", true).verb == cmd_core::Verb::QemuUartFeed);
+    REQUIRE_FALSE(parse("qemu_uart_feed", true).error.empty());
+}
+
+TEST_CASE("parser: integer parsing is strict", "[REQ-005-07]")
+{
+    REQUIRE(cmd_core::parse_uint("42").value_or(-1) == 42);
+    REQUIRE_FALSE(cmd_core::parse_uint("").has_value());
+    REQUIRE_FALSE(cmd_core::parse_uint("4a").has_value());
+    REQUIRE_FALSE(cmd_core::parse_uint("-1").has_value());
+    REQUIRE_FALSE(cmd_core::parse_uint("99999999999999").has_value()); /* overflow */
+}

@@ -1,0 +1,285 @@
+menu "ESP32SerialConsole application"
+
+  # --- Network backend (SPEC-003, REQ-010) ----------------------------------
+  choice APP_NET_BACKEND
+    prompt "Network backend"
+    default APP_NET_BACKEND_WIFI
+    help
+        Wi-Fi STA for the hardware board; OpenCores Ethernet is the QEMU
+        emulated backend. Exactly one branch is compiled.
+
+  config APP_NET_BACKEND_WIFI
+    bool "Wi-Fi STA"
+
+  config APP_NET_BACKEND_QEMU_ETH
+    bool "OpenCores Ethernet (QEMU)"
+
+  endchoice
+
+  config APP_WIFI_SSID
+    string "Wi-Fi SSID"
+    depends on APP_NET_BACKEND_WIFI
+
+  config APP_WIFI_PASSWORD
+    string "Wi-Fi PSK"
+    depends on APP_NET_BACKEND_WIFI
+
+  config APP_HOSTNAME
+    string "Hostname"
+    default "esp32serialconsole"
+    help
+        Used in the banner and status, and sent as the DHCP client hostname
+        (REQ-002-08). Addressing uses a DHCP reservation plus a DNS record on
+        the local DNS server; mDNS is deliberately not used.
+
+  # --- SSH server (SPEC-006/007, REQ-003/004/005) ----------------------------
+  config APP_SSH_PORT
+    int "SSH port"
+    default 22
+
+  config APP_SSH_USER
+    string "SSH username"
+    default "console"
+
+  config APP_SSH_ROOT_KEY
+    string "Bootstrap authorized_keys seed"
+    default ""
+    help
+        One OpenSSH authorized_keys line per key, newline or comma separated.
+        Imported into the NVS keyring with origin "bootstrap" when the
+        keyring is empty (REQ-004-01). An empty value fails the build: the
+        seed set is the documented recovery path after an NVS erase.
+
+  config APP_SSH_CMD_MAX_LEN
+    int "Maximum exec command length (bytes)"
+    default 512
+    range 128 4096
+
+  # --- Board I/O: fan (SPEC-011, REQ-009) ------------------------------------
+  config APP_FAN_ENABLE
+    bool "Enable fan drive"
+    default y
+    help
+        When disabled, no fan task is started and IO21 is driven to the safe
+        low state; the setting is still accepted, persisted and reported
+        (REQ-009-07). QEMU test builds disable it.
+
+  config APP_FAN_PWM_GPIO
+    int "Fan PWM GPIO (LEDC)"
+    default 21
+
+  config APP_FAN_TACHO_GPIO
+    int "Fan tacho GPIO (PCNT)"
+    default 13
+
+  config APP_FAN_PWM_HZ
+    int "Fan PWM frequency (Hz)"
+    default 25000
+
+  config APP_FAN_PWM_DUTY_BITS
+    int "Fan PWM duty resolution (bits)"
+    default 10
+    range 9 12
+    help
+        10 bits at 25 kHz from the 80 MHz APB clock; 11 bits is achievable at
+        25 kHz (verified 2026-12-12 against the ESP32 LEDC frequency/resolution
+        relation).
+
+  config APP_FAN_PULSES_PER_REV
+    int "Fan tacho pulses per revolution"
+    default 2
+
+  config APP_FAN_TACHO_WINDOW_MS
+    int "Fan tacho/loop window (ms)"
+    default 100
+    help
+        The closed-loop period equals the tacho window (10 Hz, REQ-009-03).
+
+  config APP_FAN_DEFAULT_MODE
+    string "Default fan mode when nothing is stored"
+    default "open"
+    help
+        "open" (first-boot default, REQ-009) or "closed". The first boot runs
+        open loop at CONFIG_APP_FAN_DEFAULT_DUTY_PCT percent.
+
+  config APP_FAN_DEFAULT_DUTY_PCT
+    int "Default open-loop duty (percent)"
+    default 50
+    range 5 90
+
+  config APP_FAN_DEFAULT_SETPOINT_RPM
+    int "Default closed-loop setpoint (RPM)"
+    default 500
+    range 100 5000
+
+  config APP_FAN_KP
+    int "PI proportional gain (0.001 percent duty per RPM)"
+    default 50
+    help
+        Placeholder gain, tuned at hardware bring-up. 50 = 0.05 percent duty
+        per RPM of error (a 100 RPM error commands 5 percent duty). Kconfig
+        has no float type, so the gain is expressed in thousandths.
+
+  config APP_FAN_KI
+    int "PI integral gain (0.001 percent duty per RPM second)"
+    default 20
+    help
+        Placeholder gain: 20 = 0.02 percent duty per (RPM second). Pure PI,
+        no derivative term (2026-12-12 decision).
+
+  config APP_FAN_DUTY_MIN
+    int "Minimum fan duty (percent)"
+    default 5
+    range 1 50
+
+  config APP_FAN_DUTY_MAX
+    int "Maximum fan duty (percent)"
+    default 90
+    range 50 100
+
+  config APP_FAN_RPM_MIN
+    int "Closed-loop setpoint lower bound (RPM)"
+    default 100
+
+  config APP_FAN_RPM_MAX
+    int "Closed-loop setpoint upper bound (RPM)"
+    default 5000
+
+  config APP_FAN_SOFTSTART_MS
+    int "Soft-start ramp duration (ms)"
+    default 1000
+    help
+        Duty ramps monotonically from 0 to the operating point over this
+        duration, stepped once per loop iteration (REQ-009-04).
+
+  config APP_FAN_STALL_RPM
+    int "Stall threshold (RPM)"
+    default 50
+
+  config APP_FAN_STALL_TIME_MS
+    int "Stall detection time (ms)"
+    default 1000
+    help
+        A whole number of loop samples below CONFIG_APP_FAN_STALL_RPM while
+        the duty is above the minimum counts as a stall (REQ-009-05).
+
+  config APP_FAN_STALL_RETRY_MS
+    int "Stall retry delay (ms)"
+    default 2000
+
+  # --- Board I/O: RPi control (SPEC-009, REQ-007) -----------------------------
+  config APP_RPI_PWR_GPIO
+    int "RPi power button GPIO"
+    default 26
+    help
+        Q3 BC548 open collector; drive high = button pressed.
+
+  config APP_RPI_BOOT_SEL_GPIO
+    int "RPi BOOT_SEL GPIO"
+    default 27
+    help
+        2.7k series; drive low = BOOT_SEL asserted, idle driven high.
+
+  config APP_PWR_HARD_OFF_HOLD_MS
+    int "Power-button hard power-off hold (ms)"
+    default 6000
+    help
+        A Raspberry Pi 5 hardwired hard power-off triggers after about 5 s of
+        holding (Pi 5 fact behind the default, REQ-007).
+
+  config APP_PWR_OFF_WAIT_MS
+    int "Power-off wait before power-on (ms)"
+    default 2000
+
+  config APP_PWR_HOLD_MS
+    int "Power-on press hold (ms)"
+    default 400
+
+  config APP_PWR_SETTLE_MS
+    int "Power-on settle wait (ms)"
+    default 500
+
+  config APP_BOOT_SEL_HOLD_MS
+    int "BOOT_SEL release delay after power release (ms)"
+    default 1000
+
+  # --- Serial bridge (SPEC-010, REQ-008) --------------------------------------
+  config APP_RPI_BAUD
+    int "RPi console baud rate"
+    default 115200
+
+  config APP_RPI_RX_GPIO
+    int "ESP RXD2 GPIO (RPI_TX)"
+    default 16
+
+  config APP_RPI_TX_GPIO
+    int "ESP TXD2 GPIO (RPI_RX)"
+    default 17
+
+  config APP_BRIDGE_ESCAPE
+    int "Console bridge escape character"
+    default 29
+    help
+        Default Ctrl-] (0x1D). Detected only on channel-to-UART2 input bytes,
+        never on replayed or live Pi output (2026-12-12 decision).
+
+  config APP_RPI_HISTORY_ENABLE
+    bool "Enable RPi console history"
+    default y
+    help
+        The always-on UART2 reader task appends to a line-oriented history
+        ring, replayed on console entry (REQ-008-07). Disabled: no task, no
+        RAM cost, console starts blank (degraded mode).
+
+  config APP_RPI_HISTORY_BYTES
+    int "History ring size (bytes)"
+    default 4096
+    range 512 32768
+
+  config APP_RPI_HISTORY_MAX_LINE
+    int "History maximum line length (bytes)"
+    default 512
+    help
+        A single line longer than this keeps its most recent bytes.
+
+  config APP_RPI_HISTORY_POLL_MS
+    int "UART reader poll period (ms)"
+    default 10
+
+  config APP_RPI_RX_BUFFER
+    int "UART2 driver RX ring size (bytes)"
+    default 2048
+
+  # --- NVS namespaces (SPEC-005, SPEC-011) ------------------------------------
+  config APP_NVS_KEYRING_NAMESPACE
+    string "Keyring NVS namespace"
+    default "sshkeys"
+
+  config APP_NVS_FAN_NAMESPACE
+    string "Fan setting NVS namespace"
+    default "fanconf"
+
+  # --- Lifecycle (SPEC-008, REQ-002-05) ---------------------------------------
+  config APP_MARK_VALID_GRACE_MS
+    int "Health-marking grace period (ms)"
+    default 10000
+    help
+        The image marks itself valid only after the SSH server is listening
+        and this grace period elapsed (REQ-002-05). Link state is deliberately
+        not a health condition.
+
+  config APP_MARK_VALID_DISABLE
+    bool "Disable health marking (test-only, forces rollback)"
+    default n
+    help
+        Test-only option for the QEMU rollback test; its presence is logged
+        loudly at boot. Off in all shipped configurations.
+
+  config APP_QEMU_TEST
+    bool "QEMU test build hooks"
+    default n
+    help
+        Compiles the stub serial transport and the qemu_uart_feed test command
+        (SPEC-010). The active state is logged loudly at boot.
+
+endmenu

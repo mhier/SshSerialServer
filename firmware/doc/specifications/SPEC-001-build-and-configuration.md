@@ -1,8 +1,9 @@
 # SPEC-001 — Build System, Configuration and Partitioning
 
 **Implements:** `REQ-011-01` … `REQ-011-09`.
-**Status:** Draft (2026-11-07)
-**Normative:** yes — the concrete build/configuration contents are fixed here.
+**Status:** Not Started (finalised 2026-12-12; pinned versions, version
+override and tunable list updated per the 2026-12-12 decisions)
+**Normative:** yes - the concrete build/configuration contents are fixed here.
 
 ---
 
@@ -30,6 +31,9 @@
 
 **Rationale:** IDF evaluates each component's CMakeLists in a separate script
 pass, so a glob computed in the project file cannot be handed down to components.
+The rule covers the firmware (IDF) build only; the standalone host-test build
+under `test/host/` (`SPEC-012`) has its own CMakeLists and is never part of
+the IDF build.
 
 ## SPEC-001-02 — Layout (REQ-011-02)
 
@@ -41,7 +45,9 @@ firmware/
 ├── header/            (*.hpp, one per module + config.hpp)
 ├── src/               (*.cpp + CMakeLists.txt + idf_component.yml + Kconfig.projbuild)
 ├── doc/               (requirements/, specifications/)
-└── test/qemu/         (pytest-embedded QEMU smoke tests + helpers)
+└── test/
+    ├── qemu/          (pytest-embedded QEMU smoke tests + helpers)
+    └── host/          (Catch2 unit tests for the pure functions, system g++)
 ```
 
 `Kconfig.projbuild` and `idf_component.yml` must sit in the component directory
@@ -50,12 +56,16 @@ firmware/
 ## SPEC-001-03 — Dependency declaration and naming (REQ-011-03)
 
 - Managed components are declared in `src/idf_component.yml`:
-  `wolfssl/wolfssh` (pulls `wolfssl/wolfssl`), `espressif/mdns`,
-  `joltwallet/littlefs`; versions are **pinned** to a known-good pair validated
-  on IDF 5.x.
+  `wolfssl/wolfssh` (pulls `wolfssl/wolfssl`) and `joltwallet/littlefs`;
+  versions are **pinned** (2026-12-12): `wolfssl/wolfssh = 1.4.20`,
+  `wolfssl/wolfssl = 5.8.2`. The `espressif/mdns` dependency is **not**
+  declared (mDNS dropped, `REQ-002-08`).
+- ESP-IDF: the **latest 5.x release** at implementation time (`NFR-000-09`);
+  the exact tag is recorded here and in `dependencies.lock` after the first
+  successful build.
 - Naming: manager-installed components are referenced as
   `namespace__name` (`wolfssl__wolfssh`, `wolfssl__wolfssl`,
-  `joltwallet__littlefs`, `espressif__mdns`); a locally vendored copy in
+  `joltwallet__littlefs`); a locally vendored copy in
   `components/` is referenced by its bare directory name. **One mechanism per
   dependency** — mixed vendored/managed copies of the same library are
   forbidden.
@@ -78,20 +88,25 @@ firmware/
 
 `src/Kconfig.projbuild` defines, with defaults:
 
-- network: backend choice, Wi-Fi SSID/PSK, hostname, mDNS enable;
+- network: backend choice, Wi-Fi SSID/PSK, hostname;
 - SSH: port (22), username (`console`), `CONFIG_APP_SSH_ROOT_KEY`
-  (non-empty enforced at build time), max line lengths;
-- board I/O: fan PWM/tacho GPIO + frequency + mode/duty/RPM defaults (**first
-  boot: open loop at 50 % duty** (`CONFIG_APP_FAN_DEFAULT_MODE=open`,
-  `CONFIG_APP_FAN_DEFAULT_DUTY_PCT=50`); closed-loop default 500 RPM) + gains +
-  clamps (`CONFIG_APP_FAN_DUTY_MIN/MAX`) + soft-start
+  (non-empty enforced at build time), `CONFIG_APP_SSH_CMD_MAX_LEN` (default
+  512);
+- board I/O: fan PWM/tacho GPIO + frequency + duty-bit resolution
+  (`CONFIG_APP_FAN_PWM_DUTY_BITS`, default 10) + mode/duty/RPM defaults
+  (**first boot: open loop at 50 % duty** (`CONFIG_APP_FAN_DEFAULT_MODE=open`,
+  `CONFIG_APP_FAN_DEFAULT_DUTY_PCT=50`); closed-loop default 500 RPM) + PI
+  gains (`CONFIG_APP_FAN_KP`, `CONFIG_APP_FAN_KI`; no derivative term,
+  2026-12-12) + clamps (`CONFIG_APP_FAN_DUTY_MIN/MAX`) + setpoint bounds
+  (`CONFIG_APP_FAN_RPM_MIN/MAX`, defaults 100/5000) + soft-start
   (`CONFIG_APP_FAN_SOFTSTART_MS`) + stall thresholds
   (`CONFIG_APP_FAN_STALL_RPM`, `CONFIG_APP_FAN_STALL_TIME_MS`) + stall retry
   delay (`CONFIG_APP_FAN_STALL_RETRY_MS`, default 2000), NVS namespace names,
   `CONFIG_APP_FAN_ENABLE`;
-- RPi: PWR/BOOT_SEL GPIO + hold/settle timings
-  (`CONFIG_APP_PWR_HOLD_MS`, `CONFIG_APP_PWR_SETTLE_MS`,
-  `CONFIG_APP_BOOT_SEL_HOLD_MS`);
+- RPi: PWR/BOOT_SEL GPIO + power-cycle timings
+  (`CONFIG_APP_PWR_HARD_OFF_HOLD_MS` default 6000, `CONFIG_APP_PWR_OFF_WAIT_MS`
+  default 2000, `CONFIG_APP_PWR_HOLD_MS` default 400 = the power-on press,
+  `CONFIG_APP_PWR_SETTLE_MS`, `CONFIG_APP_BOOT_SEL_HOLD_MS`);
 - bridge: baud, escape character, buffer sizes, and the Pi-console history:
   `CONFIG_APP_RPI_HISTORY_ENABLE` (default `y`),
   `CONFIG_APP_RPI_HISTORY_BYTES` (default 4096, range 512–32768),
@@ -124,7 +139,7 @@ littlefs, data, spiffs,  0x2B0000, 0x150000,
 `sdkconfig.defaults` sets: 4 MB flash, custom partition table,
 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`,
 `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`, Bluetooth disabled, SD/SPI-FFat
-disabled/not linked, LittleFS enabled, mDNS enabled, task watchdog enabled.
+disabled/not linked, LittleFS enabled, task watchdog enabled.
 
 `sdkconfig.defaults.qemu` (test builds only) sets:
 `CONFIG_APP_NET_BACKEND_QEMU_ETH=y`, `CONFIG_ETH_USE_OPENETH=y`,
@@ -138,6 +153,10 @@ disabled/not linked, LittleFS enabled, mDNS enabled, task watchdog enabled.
 - The resolved `dependencies.lock` **is committed**, so a clean checkout builds
   reproducibly with the pinned component versions.
 - No generated file and no private key is committed.
+- Version derivation: `git describe --dirty` at configure time; the test-only
+  CMake cache variable `FW_VERSION_OVERRIDE` (`REQ-002-07`, set by the
+  `test/qemu/` helpers for the second, distinct image) takes precedence when
+  set. The build fails if neither yields a version.
 - C++ configuration is explicit in `sdkconfig.defaults`: the required C++
   standard (`CONFIG_COMPILER_CXX_*`/language-level setting), **exceptions and
   RTTI disabled** (IDF default, kept), and no C++ streams/global constructors

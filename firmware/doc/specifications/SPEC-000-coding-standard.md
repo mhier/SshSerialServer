@@ -1,8 +1,18 @@
 # SPEC-000 — Coding Standard (modern C++, static storage, RAII)
 
 **Implements:** `NFR-000-13` (and supports `NFR-000-08`).
-**Status:** Draft (2026-11-07)
-**Normative:** yes — the rules below are binding for all project-owned code.
+**Status:** Not Started (finalised 2026-12-12)
+**Normative:** yes - the rules below are binding for all project-owned code.
+
+---
+
+## Scope
+
+The rules below bind the firmware sources (`firmware/src/`,
+`firmware/header/`). Host-side test code (`firmware/test/host/`, `SPEC-012`)
+is exempt: it runs on the developer host with the system toolchain and may use
+Catch2 (including its allocations). The grep acceptance check scans `src/` and
+`header/` only.
 
 ---
 
