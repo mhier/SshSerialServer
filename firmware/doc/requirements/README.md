@@ -19,8 +19,8 @@ where a requirement is a new refinement it is marked as such in the document.
 | [REQ-008](REQ-008-serial-console-bridge.md) | Serial bridge | UART2 115200 8N1 on IO16/17, raw bidirectional transparency, polling loop, `Ctrl-]` escape, RPi console stays clean; **continuous RX drain + recent-output history replayed on `console` entry** (Kconfig-sized, RAM-only) |
 | [REQ-009](REQ-009-fan-control.md) | Fan control | 25 kHz LEDC on IO21, PCNT tacho on IO13 at 10 Hz, **two modes: open loop (fixed duty) and closed loop (PI, anti-windup)**, duty clamps 0.05–0.90, soft-start, stall handling, **mode + duty/setpoint persisted in NVS, first boot = open loop at 50 % duty** |
 | [REQ-010](REQ-010-network-backends.md) | Network backends | Wi-Fi STA (hardware) vs OpenCores Ethernet (QEMU), uniform socket contract, retry/failure handling, inert test hooks |
-| [REQ-011](REQ-011-build-configuration-and-partitioning.md) | Build / config / partitions | two CMakeLists + `*.cpp` globs, C++ standard/exceptions-RTTI setting, layout, pinned managed components and naming, single `user_settings.h`, Kconfig contents, partition table, sdkconfig defaults, build hygiene — **contents in [SPEC-001](../specifications/SPEC-001-build-and-configuration.md)** |
-| [REQ-012](REQ-012-verification-and-tests.md) | Verification | QEMU/pytest-embedded smoke tests 1–9, hardware-only checklist, traceability, test robustness |
+| [REQ-011](REQ-011-build-configuration-and-partitioning.md) | Build / config / partitions | minimal CMake files + `*.cpp` globs, C++ standard/exceptions-RTTI setting, layout, pinned dependencies with one fetch mechanism, single `user_settings.h`, Kconfig contents, partition table, sdkconfig defaults, build hygiene, **self-contained build directory (`cmake`, `make`, `make test`, `make flash`)** — **contents in [SPEC-001](../specifications/SPEC-001-build-and-configuration.md)** |
+| [REQ-012](REQ-012-verification-and-tests.md) | Verification | QEMU/pytest smoke tests 1–11 plus the heap loop, hardware-only checklist, traceability, test robustness |
 
 ## Next step
 

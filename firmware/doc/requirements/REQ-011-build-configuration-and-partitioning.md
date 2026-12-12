@@ -1,7 +1,7 @@
 # REQ-011 — Build System, Configuration and Partitioning
 
 **Category:** Build / configuration / memory layout
-**Status:** Draft
+**Status:** Changed (2026-12-12)
 
 > **Detail moved (2026-11-07):** the literal build/configuration contents
 > (the two `CMakeLists.txt`, directory layout, dependency pinning,
@@ -13,14 +13,15 @@
 
 ---
 
-## REQ-011-01 — Exactly two `CMakeLists.txt` (Must)
+## REQ-011-01 — Minimal CMake files (Must)
 
-The project uses exactly two `CMakeLists.txt` (project root + `src/`), with
-source discovery by `CONFIGURE_DEPENDS` glob so that adding a source file needs
-no build-file edit; the C++ standard/language flags are set in the component.
-Exact file contents: `SPEC-001-01`.
+The build files only declare the project and enumerate the project sources;
+source discovery uses a glob so that adding a source file needs no build-file
+edit, and the C++ standard/language flags are set in the component. A
+third-party library that needs its own registration may have an adapter build
+file; it carries no project sources. Exact layout: `SPEC-001-01`.
 
-**Verification:** `idf.py build` succeeds; adding a `.cpp` re-runs CMake.
+**Verification:** the firmware build succeeds; adding a `.cpp` re-runs CMake.
 
 ## REQ-011-02 — Layout (Must)
 
@@ -28,12 +29,12 @@ Sources in `firmware/src/` (`.cpp`), all public headers in `firmware/header/`
 (`.hpp`), no `main/`, requirements/specs under `doc/`, QEMU tests under
 `test/qemu/`. Exact tree: `SPEC-001-02`.
 
-## REQ-011-03 — Dependency declaration and naming (Must)
+## REQ-011-03 — Dependency declaration and pinning (Must)
 
-Managed components (wolfSSH + wolfSSL, LittleFS) are declared in
-`src/idf_component.yml` with **pinned** versions, and **one mechanism per
-dependency** (no vendored *and* managed copy of the same library). Naming and
-the exact validated versions: `SPEC-001-03`.
+Every third-party dependency is declared in the build with a **pinned**
+version and fetched by a **single mechanism**; no dependency exists in two
+mechanisms or copies at once. The mechanism per dependency (manager, vendored
+or submodule) and the exact validated versions: `SPEC-001-03`.
 
 ## REQ-011-04 — Single wolfSSL configuration (Must)
 
@@ -73,7 +74,24 @@ configuration (standard, `-fno-exceptions -fno-rtti`) is explicit. Details:
 
 ## REQ-011-09 — Build success criteria (Must)
 
-`idf.py set-target esp32 && idf.py build` succeeds with no warnings from project
-sources; the app size is below the OTA slot (`NFR-000-06`); the build **fails
-loudly** on a configuration contradiction (empty bootstrap key, WiFi backend
-without an SSID). Details: `SPEC-001-09`.
+`cmake` configures a clean build directory and `make` builds the firmware with
+no warnings from project sources; the app size is below the OTA slot
+(`NFR-000-06`); the build **fails loudly** on a configuration contradiction
+(empty bootstrap key, WiFi backend without an SSID). Details: `SPEC-001-09`.
+
+## REQ-011-10 — Self-contained build directory (Must)
+
+A clean build directory is set up from the source tree with `cmake <source>`
+alone; no shell preparation (sourcing an SDK environment, creating a Python
+environment, passing toolchain variables) is required.
+
+- CMake obtains the SDK, the toolchain, the component sources and the Python
+  test environment it needs and installs them **under the build directory**.
+- Only the first configure needs network access; re-configuring or building an
+  existing build directory reuses what is installed.
+- `make` builds the firmware, `make test` builds and runs all automated tests,
+  `make flash` programs the board, and `make monitor` shows UART0.
+- A missing dependency, an unsupported host or a failed download stops
+  configure or build with an actionable message; it never leaves a
+  half-configured tree without saying so.
+- The exact mechanism: `SPEC-001-10`.

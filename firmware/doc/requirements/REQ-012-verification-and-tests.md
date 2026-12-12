@@ -1,18 +1,18 @@
 # REQ-012 — Verification: QEMU Smoke Tests and Hardware Checklist
 
 **Category:** Verification / test
-**Status:** Draft
+**Status:** Changed (2026-12-12)
 
 ---
 
 ## REQ-012-01 — Test layer and tooling (Must)
 
-- Automated tests live in `firmware/test/qemu/` and are driven by
-  **pytest + pytest-embedded's QEMU service** (`pytest-embedded-qemu`,
-  `--embedded-services qemu`); a plain shell/regex harness over
-  `idf.py qemu` is the documented fallback if that wiring proves unsuitable.
-- Toolchain prerequisites: ESP-IDF 5.x plus
-  `python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`.
+- Automated tests live in `firmware/test/qemu/` and run under **pytest**
+  against QEMU. The harness (plain pytest or `pytest-embedded`) is fixed in
+  `SPEC-012`.
+- Every piece of test tooling (pytest environment, QEMU) is installed by the
+  build system into the build directory (`REQ-011-10`); there is no manual
+  setup step.
 - QEMU is started with `idf.py qemu monitor` (+ `--flash-file <img>`,
   `--qemu-extra-args` for the OpenCores NIC). Emulated features used: CPU,
   UART, NOR flash (+MMU), eFuse, RNG, AES/SHA, timers, LEDC, **OpenCores
@@ -25,7 +25,7 @@
 
 | # | Test | Method / assertion | Covers |
 |---|---|---|---|
-| 1 | Boot smoke | `idf.py qemu monitor`: NVS init, LittleFS mount, host-key generation + fingerprint on UART0, SSH listening on emulated Ethernet | REQ-002-01/03/04, REQ-003-02, REQ-010-03 |
+| 1 | Boot smoke | QEMU boot: NVS init, LittleFS mount, host-key generation + fingerprint on UART0, SSH listening on emulated Ethernet | REQ-002-01/03/04, REQ-003-02, REQ-010-03 |
 | 2 | Persistence | re-run QEMU on the **same** `--flash-file`: identical host-key fingerprint, NVS keys from test 4 still present, and the persisted fan setting (set before the restart, read back after) unchanged | REQ-002-03, REQ-003-02, REQ-004-04, REQ-009-06 |
 | 3 | SSH auth (real client) | host `ssh` with the bootstrap key → `help`, `status`, `fan`; wrong key rejected; password auth refused; every former menu action answered by its exec command (`REQ-005-03`) | REQ-003-03, REQ-005 |
 | 4 | `key add`/`remove`/`clear` | log in with the only key → `key remove <own>` and `key clear yes` are **refused**; add an Ed25519 key → log in with it → remove the previously used key (allowed) → original key rejected afterwards | REQ-004-05/06 |
@@ -61,7 +61,7 @@ README/issue tracker:
   session; sustained Pi output while idle does not overflow the driver ring
   (`REQ-008-07/08`).
 - Flash flow over the `PROG` header with a 3.3 V adapter (`EN←RTS`, `IO0←DTR`),
-  `idf.py -p … flash monitor`.
+  `make flash` and `make monitor`.
 
 ## REQ-012-04 — Traceability and reporting (Must)
 
