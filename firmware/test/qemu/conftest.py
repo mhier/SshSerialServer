@@ -17,7 +17,10 @@ generated once and reused so the images stay build-cached across sessions
 
 import os
 import re
+import shlex
 import shutil
+import signal
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -32,6 +35,13 @@ BUILD_DIR = QEMU_DIR / "build"
 SSH_USER = "console"
 BOOT_TIMEOUT_S = 60
 COMMAND_TIMEOUT_S = 60
+
+
+def _free_port() -> int:
+    """A host port that is free right now (QEMU user-mode forwarding)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def _idf_path() -> Path:
@@ -58,7 +68,7 @@ def idf_env() -> dict:
 def run_idf(args: list[str], cwd: Path, timeout: int = 1800) -> subprocess.CompletedProcess:
     """Run idf.py inside the ESP-IDF environment."""
     export = _idf_path() / "export.sh"
-    cmd = f"source '{export}' >/dev/null 2>&1 && idf.py {' '.join(args)}"
+    cmd = f"source {shlex.quote(str(export))} >/dev/null 2>&1 && idf.py {shlex.join(args)}"
     return subprocess.run(["bash", "-c", cmd], cwd=cwd, env=idf_env(),
                           capture_output=True, text=True, timeout=timeout)
 
@@ -114,7 +124,8 @@ def _build_image(name: str, seed_key_line: str, version_override: str = "",
 
     result = run_idf(args, FIRMWARE_DIR)
     if result.returncode != 0:
-        pytest.fail(f"image {name} build failed:\n{result.stdout[-4000:]}")
+        pytest.fail(f"image {name} build failed (rc {result.returncode}):\n"
+                    f"{result.stdout[-3000:]}\n{result.stderr[-3000:]}")
     bin_path = build / "esp32serialconsole.bin"
     assert bin_path.exists(), f"{bin_path} missing after build"
     return bin_path
@@ -157,7 +168,8 @@ def make_flash_image(images: dict, name: str, out: Path) -> Path:
     proc = subprocess.run(["bash", "-c", cmd], cwd=FIRMWARE_DIR, env=idf_env(),
                           capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
-        pytest.fail(f"merge_bin failed for {name}:\n{proc.stdout[-2000:]}")
+        pytest.fail(f"merge_bin failed for {name} (rc {proc.returncode}):\n"
+                    f"{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}")
     return out
 
 
@@ -175,13 +187,10 @@ def flash_base(images: dict) -> Path:
 class QemuDevice:
     """One `idf.py qemu` instance with UART0 on pipes and an SSH forward."""
 
-    _next_port = 2222
-
     def __init__(self, flash_file: Path, name: str):
         RUN_DIR.mkdir(parents=True, exist_ok=True)
         self.name = name
-        self.port = QemuDevice._next_port
-        QemuDevice._next_port += 1
+        self.port = _free_port()
         self.log_path = RUN_DIR / f"qemu-{name}.log"
         self._log = self.log_path.open("w")
         export = _idf_path() / "export.sh"
@@ -201,6 +210,7 @@ class QemuDevice:
             stdin=subprocess.PIPE,
             text=True,
             bufsize=1,
+            start_new_session=True,
         )
 
     def _readline(self, timeout: float) -> str | None:
@@ -228,16 +238,26 @@ class QemuDevice:
         pytest.fail(f"timeout waiting for {pattern!r} on QEMU {self.name}")
 
     def boot(self) -> None:
+        """Wait until the firmware is up and the emulated Ethernet has an IP
+        (SSH is only reachable from the host after DHCP)."""
         self.wait_for(r"boot complete")
+        self.wait_for(r"netif: ethernet IP: \d+\.\d+\.\d+\.\d+")
 
     def stop(self) -> None:
-        if self._proc.poll() is None:
-            self._proc.terminate()
+        """Stop QEMU including the whole process group (idf.py -> qemu)."""
+        proc = self._proc
+        if proc.poll() is None:
             try:
-                self._proc.wait(timeout=10)
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                self._proc.kill()
-                self._proc.wait(timeout=5)
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                proc.wait(timeout=5)
+        if proc.stdin is not None:
+            proc.stdin.close()
         self._log.close()
 
     def send_ctrl_close(self) -> None:
@@ -261,7 +281,11 @@ def fresh_flash(flash_base: Path, request) -> Path:
 @pytest.fixture
 def qemu(fresh_flash: Path):
     device = QemuDevice(fresh_flash, fresh_flash.stem)
-    device.boot()
+    try:
+        device.boot()
+    except BaseException:
+        device.stop()
+        raise
     yield device
     device.stop()
 

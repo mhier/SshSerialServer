@@ -6,3 +6,5 @@ dependencies.lock.bak
 test/qemu/**/build/
 test/host/build/
 test/qemu/run/
+__pycache__/
+*.pyc

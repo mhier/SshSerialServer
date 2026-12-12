@@ -46,11 +46,6 @@ void health_marking_cb(void *)
     }
 }
 
-const esp_timer_create_args_t s_health_timer_args = {
-    .callback = &health_marking_cb,
-    .name = "ota_health",
-};
-
 } /* anonymous namespace */
 
 esp_err_t ota_begin()
@@ -203,7 +198,10 @@ void ota_schedule_health_marking()
         return;
     }
     if (s_health_timer == nullptr) {
-        if (esp_timer_create(&s_health_timer_args, &s_health_timer) != ESP_OK) {
+        esp_timer_create_args_t timer_args{};
+        timer_args.callback = &health_marking_cb;
+        timer_args.name = "ota_health";
+        if (esp_timer_create(&timer_args, &s_health_timer) != ESP_OK) {
             ESP_LOGE(TAG, "health timer create failed");
             return;
         }

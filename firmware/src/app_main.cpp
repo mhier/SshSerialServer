@@ -132,14 +132,13 @@ extern "C" void app_main()
      * an in-RAM host key and recovery stays a deliberate manual action. */
     bool fs_mounted = false;
     {
-        const esp_vfs_littlefs_conf_t conf = {
-            .base_path = "/littlefs",
-            .partition_label = "littlefs",
-            .format_if_mount_failed = littlefs_partition_erased(),
-            .read_only = false,
-            .dont_mount = false,
-            .grow_on_mount = false,
-        };
+        esp_vfs_littlefs_conf_t conf{};
+        conf.base_path = "/littlefs";
+        conf.partition_label = "littlefs";
+        conf.format_if_mount_failed = littlefs_partition_erased();
+        conf.read_only = false;
+        conf.dont_mount = false;
+        conf.grow_on_mount = false;
         const esp_err_t lfs_err = esp_vfs_littlefs_register(&conf);
         if (lfs_err != ESP_OK) {
             ESP_LOGE(TAG, "littlefs mount failed: %s (continuing with an "

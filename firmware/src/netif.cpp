@@ -51,11 +51,6 @@ void wifi_reconnect_timer_cb(void *)
     }
 }
 
-const esp_timer_create_args_t s_reconnect_timer_args = {
-    .callback = &wifi_reconnect_timer_cb,
-    .name = "wifi_reconn",
-};
-
 extern "C" void wifi_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
                                    void *data)
 {
@@ -107,8 +102,10 @@ esp_err_t backend_init()
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                &wifi_ip_event_handler, nullptr));
 
-    const esp_err_t timer_err =
-        esp_timer_create(&s_reconnect_timer_args, &s_reconnect_timer);
+    esp_timer_create_args_t timer_args{};
+    timer_args.callback = &wifi_reconnect_timer_cb;
+    timer_args.name = "wifi_reconn";
+    const esp_err_t timer_err = esp_timer_create(&timer_args, &s_reconnect_timer);
     if (timer_err != ESP_OK) {
         ESP_LOGE(TAG, "reconnect timer create failed: %s", esp_err_to_name(timer_err));
         s_reconnect_timer = nullptr;
