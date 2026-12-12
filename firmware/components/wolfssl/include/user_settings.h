@@ -93,6 +93,9 @@
  * are not defined) for ssh-rsa user keys. No Diffie-Hellman group KEX: the
  * curve25519 KEX covers it (REQ: Curve25519 KEX, SPEC-001-04). */
 #define HAVE_ED25519
+/* wolfSSH's internal.h enables Ed25519 support only when this is defined;
+ * without it WOLFSSH_NO_ED25519 silently disables the host/user key type. */
+#define WOLFSSL_ED25519_STREAMING_VERIFY
 #define HAVE_CURVE25519
 #define HAVE_ECC
 #define HAVE_ECC384

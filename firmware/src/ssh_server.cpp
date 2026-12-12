@@ -309,10 +309,10 @@ void handle_session(int client_fd)
     /* WOLFSSH_FORMAT_ASN1 (PKCS#8 DER), not PEM: wolfSSH 1.4.20's PEM path
      * calls wc_CertPemToDer(PRIVATEKEY_TYPE), which wolfSSL 5.8.2 rejects;
      * see the note in hostkey.cpp. */
-    if (wolfSSH_CTX_UsePrivateKey_buffer(ctx.get(), pem.data(),
-                                         static_cast<word32>(pem.size()),
-                                         WOLFSSH_FORMAT_ASN1) != WS_SUCCESS) {
-        ESP_LOGE(TAG, "host key rejected by wolfSSH");
+    const int key_ret = wolfSSH_CTX_UsePrivateKey_buffer(
+        ctx.get(), pem.data(), static_cast<word32>(pem.size()), WOLFSSH_FORMAT_ASN1);
+    if (key_ret != WS_SUCCESS) {
+        ESP_LOGE(TAG, "host key rejected by wolfSSH (ret %d)", key_ret);
         close(client_fd);
         return;
     }
