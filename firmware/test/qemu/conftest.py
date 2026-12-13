@@ -109,11 +109,18 @@ def _build_image(name: str, seed_key_line: str, version_override: str = "",
         str(FIRMWARE_DIR / "sdkconfig.defaults.qemu"),
         str(fragment),
     ])
+    # The project requires the "Unix Makefiles" generator and keeps its
+    # installed dependencies in the build directory (SPEC-001-10); an image
+    # build shares the directory of the build that runs this suite.
     args = [
         "-B", str(build),
+        "-G", "Unix Makefiles",
         f"-DSDKCONFIG_DEFAULTS={defaults}",
         f"-DSDKCONFIG={build / 'sdkconfig'}",
     ]
+    deps_dir = os.environ.get("FW_DEPS_DIR")
+    if deps_dir:
+        args.append(f"-DFW_DEPS_DIR={deps_dir}")
     if version_override:
         args.append(f"-DFW_VERSION_OVERRIDE={version_override}")
     args.append("build")
