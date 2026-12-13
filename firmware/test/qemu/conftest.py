@@ -195,6 +195,9 @@ class QemuDevice:
         self.name = name
         self.log_path = RUN_DIR / f"qemu-{name}.log"
         self._log = None
+        self._lines: list[str] = []
+        self._cursor = 0
+        self._base = 0
         self._start()
 
     def _start(self) -> None:
@@ -222,7 +225,8 @@ class QemuDevice:
             bufsize=1,
             start_new_session=True,
         )
-        self._lines: list[str] = []
+        self._base += len(self._lines)
+        self._lines = []
         self._cursor = 0
         self._eof = False
         self._cond = threading.Condition()
@@ -272,12 +276,16 @@ class QemuDevice:
         The log file is appended across runs and restarts, so a test that
         counts lines must only look at its own output."""
         with self._cond:
-            return len(self._lines)
+            return self._base + len(self._lines)
 
     def log_since(self, mark: int) -> str:
-        """The UART0 output received after `log_mark` returned `mark`."""
+        """The UART0 output received after `log_mark` returned `mark`.
+
+        A power cycle starts a fresh line buffer, so a mark taken before it
+        yields the output of the new boot."""
         with self._cond:
-            return "".join(self._lines[mark:])
+            start = max(0, mark - self._base)
+            return "".join(self._lines[start:])
 
     def boot(self) -> None:
         """Wait until the firmware is up and the emulated Ethernet has an IP

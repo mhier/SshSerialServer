@@ -12,21 +12,27 @@ def test_scp_ota(qemu, images, client_key):  # noqa: ARG001
     """QEMU-05: scp the v2 image -> OTA write, set_boot_partition, reboot
     into v2 (version v2-test read from UART0). Covers REQ-006-01/02/03/04."""
     v2_app, _ = images["v2"]
+    mark = qemu.log_mark()
     scp_put_ota(client_key, qemu.port, v2_app)
 
-    # The device reboots into the new image; wait for the v2 boot.
+    # The device reboots into the new image; wait for the v2 boot on UART0.
     wait_after_restart(qemu, r"v2-test")
-    log = qemu.log_path.read_text()
-    assert "v2-test" in log
-    assert "Update successful" in log or "boot complete" in log
+    assert "v2-test" in qemu.log_since(mark)
+
+    # The committed image runs from app1 and reports the v2 version.
+    status = ssh_run(client_key, qemu.port, "status")
+    assert status.returncode == 0, status.stderr
+    assert re.search(r"^version: v2-test$", status.stdout, re.M), status.stdout
+    assert "ota_slot: app1" in status.stdout, status.stdout
 
 
 def test_corrupt_image_and_wrong_path(qemu, images, client_key, tmp_path):  # noqa: ARG001
     """QEMU-06: scp a truncated/garbage image -> esp_ota_abort(), v1 keeps
     running; scp to a path other than /firmware.bin -> rejected before any
     bytes are written. Covers REQ-006-01/03."""
-    v1_version = re.search(r"ESP32SerialConsole (\S+)",
-                           qemu.log_path.read_text()).group(1)
+    status = ssh_run(client_key, qemu.port, "status")
+    assert status.returncode == 0, status.stderr
+    v1_version = re.search(r"^version: (\S+)$", status.stdout, re.M).group(1)
 
     # A truncated image fails validation; v1 keeps running.
     v2_app, _ = images["v2"]
@@ -37,7 +43,7 @@ def test_corrupt_image_and_wrong_path(qemu, images, client_key, tmp_path):  # no
     # The device is still v1 and still serving.
     status = ssh_run(client_key, qemu.port, "status")
     assert status.returncode == 0
-    assert v1_version in status.stdout
+    assert v1_version in status.stdout, status.stdout
 
     # A wrong destination path is rejected before any bytes are written.
     result = scp_put(client_key, qemu.port, v2_app, dest="/evil.bin")
@@ -69,8 +75,10 @@ def test_rollback(images, client_key, tmp_path):  # noqa: ARG001
     assert "ota_slot: app1" in status, status
 
     # Force a reboot without health marking: the bootloader must roll back.
+    mark = dev.log_mark()
     dev.reboot(client_key)
-    last_boot = dev.log_path.read_text().split("boot complete")[-2]
+    last_boot = dev.log_since(mark)
+    assert "boot complete" in last_boot
 
     # The rolled-back image is v1: app0, and no v2r-only banner.
     status = ssh_run(client_key, dev.port, "status").stdout

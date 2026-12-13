@@ -12,7 +12,7 @@ def test_boot_smoke(qemu, images, client_key):  # noqa: ARG001
     """QEMU-01: fresh image boots: NVS init, LittleFS mount, host-key
     generation + fingerprint on UART0, SSH listening on the emulated
     Ethernet. Covers REQ-002-01/03/04, REQ-003-02, REQ-010-03."""
-    log = qemu.log_path.read_text()
+    log = qemu.log_since(0)
     assert re.search(r"ESP32SerialConsole \S+", log), "version banner missing"
     assert "littlefs: mounted" in log, "LittleFS mount result missing"
     assert re.search(r"host key fingerprint: SHA256:[A-Za-z0-9+/]+", log), \
@@ -37,7 +37,7 @@ def test_persistence(images, client_key, tmp_path, flash_base):  # noqa: ARG001
     dev = QemuDevice(flash, "persist-1")
     dev.boot()
     fp1 = re.search(r"host key fingerprint: (SHA256:\S+)",
-                    dev.log_path.read_text()).group(1)
+                    dev.log_since(0)).group(1)
     assert ssh_run(client_key, dev.port, "fan duty 30").returncode == 0
     pub2 = (client_key.with_suffix(".pub")).read_text().strip()
     # A second, distinct key line for the add test.
@@ -53,7 +53,7 @@ def test_persistence(images, client_key, tmp_path, flash_base):  # noqa: ARG001
     dev2 = QemuDevice(flash, "persist-2")
     dev2.boot()
     fp2 = re.search(r"host key fingerprint: (SHA256:\S+)",
-                    dev2.log_path.read_text()).group(1)
+                    dev2.log_since(0)).group(1)
     assert fp1 == fp2, "host key fingerprint changed across a re-run"
 
     status = ssh_run(client_key, dev2.port, "status").stdout
