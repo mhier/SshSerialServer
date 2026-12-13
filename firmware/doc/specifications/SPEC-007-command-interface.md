@@ -76,8 +76,10 @@ command is reachable by any other route (no UART keys, no HTTP, no menu,
 
 ## Parser rules (`REQ-005-02`, `REQ-005-07`)
 
-- Command length bounded by `CONFIG_APP_SSH_CMD_MAX_LEN` (default 512 B);
+- Command length bounded by `CONFIG_APP_SSH_CMD_MAX_LEN` (default 1024 B);
   an over-long command is rejected with a clear error, never overflowing.
+- Value-less sub-commands (`fan on`/`fan off`, `key list`) reject extra
+  arguments like every other sub-command.
 - Unknown verb or sub-command: usage on the stderr-equivalent (SSH extended
   data) + non-zero exit status.
 - `key add` takes the remainder of the command verbatim as the line; a

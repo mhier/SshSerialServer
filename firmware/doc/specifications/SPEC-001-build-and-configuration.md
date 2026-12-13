@@ -132,7 +132,7 @@ to it in `components/` (`SPEC-001-03`).
 - network: backend choice, Wi-Fi SSID/PSK, hostname;
 - SSH: port (22), username (`console`), `CONFIG_APP_SSH_ROOT_KEY`
   (non-empty enforced at build time), `CONFIG_APP_SSH_CMD_MAX_LEN` (default
-  512);
+  1024; sized for a full RSA-4096 `authorized_keys` line, `REQ-005-07`);
 - board I/O: fan PWM/tacho GPIO + frequency + duty-bit resolution
   (`CONFIG_APP_FAN_PWM_DUTY_BITS`, default 10) + mode/duty/RPM defaults
   (**first boot: open loop at 50 % duty** (`CONFIG_APP_FAN_DEFAULT_MODE=open`,

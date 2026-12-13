@@ -30,7 +30,7 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 |---|---|---|
 | `fan_core` | proportional-only response; integral windup clamp (conditional integration); duty/RPM conversions (pulses/window -> RPM, percent -> LEDC duty); soft-start ramp (monotonic 0 -> operating point, exempt minimum, interruption by off/mode change/new setpoint/stall); stall FSM (detect -> duty 0 -> retry wait -> soft-start restart, unbounded; open-loop detect-but-no-action); clamps 5...90 with applied-value reporting; setpoint bounds 100...5000 rejection | `REQ-009-03/04/05/08` |
 | `keyring_core` | authorized_keys line parsing for every accepted type (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`); explicit rejection of `sk-*`, `ssh-dss` and malformed lines (bad base64, algorithm-string mismatch, bad inner length); fingerprint format (`SHA256:` + unpadded Base64); duplicate detection; NVS-blob encode/decode round trip | `REQ-004-02/03/04/07` |
-| command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07` |
+| command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); `parse_uint` overflow rejection (above `INT32_MAX`, including the signed-multiply wrap cases); value-less sub-commands (`fan on`/`fan off`) rejecting extra arguments; an RSA-4096-length `key add` line within the cap; unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07` |
 | `history_core` | LF-delimited lines (CR alone does not split); overflow drops oldest complete lines; over-long line keeps newest bytes; unterminated trailing line kept as-is; snapshot byte-exact and unlabelled | `REQ-008-07` |
 | `rpi_seq` | restart/recovery transition order and timing on a fake clock (hard-off hold, off-wait, on-press, settle, BOOT_SEL release); single-sequence guard | `REQ-007-02/03/04` |
 
@@ -42,10 +42,20 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
   pytest-embedded-qemu wiring was the other option (`REQ-012-01`); the plain
   harness was chosen because it needs no plugin-specific device API for the
   power cycle and the port forwarding.
-- The ESP32 machine of Espressif's QEMU intermittently stalls the second-stage
-  bootloader after a software reset. `QemuDevice.reboot()` therefore
-  power-cycles the same flash image when the post-reset boot does not
-  complete; the persisted state and the assertions are identical.
+- The ESP32 machine of Espressif's QEMU does not fully reset the emulated
+  interrupt/timer state across a software reset: the second-stage bootloader
+  intermittently stalls, and the boot after a software reset can crash in
+  ESP-IDF startup (Guru Meditation) before app_main, crash-looping until the
+  board is power-cycled. The harness therefore treats software resets as
+  best-effort: `QemuDevice.reboot()` waits for the device's own reboot marker
+  (a stale "boot complete" line of an earlier boot cannot match) and falls
+  back to a power cycle of the same flash image immediately on a stall or a
+  crash; the persisted state and the assertions are identical. A crashed
+  first boot of an updated image also makes the bootloader roll back
+  correctly (the image never marked itself valid) - a false rollback: the
+  fixture-based tests run on a rollback-disabled base image, and
+  test_rollback, which verifies the rollback state machine, retries its
+  update on a false rollback.
 - Prerequisites: the ESP-IDF checkout and the tools directory the build
   resolves or installs itself (`SPEC-001-10`); QEMU is the `qemu-xtensa`
   `on_request` tool of that installation and is added by the build when it is

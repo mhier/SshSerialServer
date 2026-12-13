@@ -30,15 +30,19 @@ active; the task watchdog is subscribed for the duration of the sequence
 `header/rpi_control.hpp`:
 
 - `esp_err_t rpi_control_init()` - GPIO safe states + task creation.
+- `bool rpi_control_ready()` - false when initialisation failed (GPIO config
+  or task creation); `restart`/`recovery` answer with an error text instead
+  of notifying a missing task.
 - `std::optional<SequenceHandle> rpi_restart()` - request the restart
   sequence; empty if one is already running (only one sequence at a time;
   the exec-only model means there is no concurrent command to refuse).
 - `std::optional<SequenceHandle> rpi_recovery()` - request the recovery
   sequence.
-- `SequenceHandle`: `bool done()`, `bool timed_out()` - the SSH task polls
-  the handle in a 10 ms loop while feeding the watchdog and checking the
-  channel EOF (`REQ-007-04`); the command's reply is sent only after the
-  sequence completes.
+- `SequenceHandle`: `bool done()`, `bool timed_out()` - atomic mirrors of the
+  sequence state (written by the RPi task, read by the SSH task without a
+  barrier); the SSH task polls the handle in a 10 ms loop while feeding the
+  watchdog and checking the channel EOF (`REQ-007-04`); the command's reply
+  is sent only after the sequence completes.
 
 User contract: no exceptions; handles are value types into a static slot.
 

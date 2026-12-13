@@ -29,9 +29,9 @@ takes effect from the next handshake.
 
 `header/ssh_server.hpp`:
 
-- `void ssh_server_start()` - creates the static task and the listen socket
-  (via `netif_create_listen_socket(CONFIG_APP_SSH_PORT)`). Fatal on failure
-  (`REQ-002-01` step 5).
+- `esp_err_t ssh_server_start()` - creates the static task and the listen
+  socket (via `netif_create_listen_socket(CONFIG_APP_SSH_PORT)`); returns the
+  failure so `app_main` aborts the boot (`REQ-002-01` step 5, fatal).
 
 No other API: the module is a self-contained task.
 
@@ -78,6 +78,16 @@ No other API: the module is a self-contained task.
   low rate. The listen backlog is 1 (`SPEC-003`), so a second connection waits
   at TCP level until the first session ends; each accept and each session end
   is logged, which is the `REQ-003-05` "queued/refused" record.
+- Session sockets carry a 1 s receive timeout (`SO_RCVTIMEO`): the handshake
+  and SCP accept loops retry on `WS_WANT_READ`/`WS_WANT_WRITE` while feeding
+  the task watchdog, so a slow peer frees the session instead of hanging the
+  task or starving the watchdog (`REQ-002-06`).
+- The session channel is re-resolved by channel ID on every operation
+  (`wolfSSH_ChannelNext()`); a channel the peer has closed is never
+  dereferenced, and connection errors surfaced by worker servicing end the
+  bridge loop and the session (`REQ-003-07`, `REQ-008-04`). Channel sends
+  loop until all bytes are out, waiting for window space on `WS_WINDOW_FULL`
+  instead of truncating or disconnecting.
 - Handshake, key-exchange or auth errors close the session and return to the
   accept loop; the task never terminates and never leaks the `WOLFSSH*`
   session, the socket, or the memory of an aborted SCP/OTA transfer

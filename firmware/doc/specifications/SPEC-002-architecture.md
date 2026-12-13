@@ -210,7 +210,7 @@ tunables); WDT timeout 9 s (2026-12-12 decision).
 | State | Producer | Consumer | Protection |
 |---|---|---|---|
 | keyring table | SSH task (key commands) | SSH task (auth) | none needed (single session, single task) |
-| fan setting + live state | fan task | SSH task (status/fan) | small mutex |
+| fan setting, control state (PI, drive flag) and live state | fan task (control), SSH task (fan commands) | fan task (control), SSH task (status) | small mutex over all three |
 | history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
 | bridge forward ring | uart_reader task | SSH task (bridge loop) | lock-free SPSC, fixed 4096 B |
 | host key PEM | SSH task (`hostkey regen`) | SSH task (session start) | none needed (same task) |

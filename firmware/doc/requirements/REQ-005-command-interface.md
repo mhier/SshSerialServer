@@ -146,9 +146,16 @@ command set (`NFR-000-08`).
 
 ## REQ-005-07 — Robustness of the parser (Must)
 
-- The exec command string length is bounded (Kconfig, default 512 B for key
+> **Changed (2026-12-13):** the Kconfig default was raised from 512 B to
+> 1024 B - a full RSA-4096 `authorized_keys` line (about 740 characters) did
+> not fit 512 B although `ssh-rsa` is an accepted key type (`REQ-004-03`), so
+> runtime addition of such keys was impossible.
+
+- The exec command string length is bounded (Kconfig, default 1024 B for key
   lines); an over-long command is rejected with a clear error instead of
-  overflowing buffers.
+  overflowing buffers. The bound must accommodate a full RSA-4096
+  `authorized_keys` line (about 740 characters, plus the `key add` prefix and
+  a comment), because `ssh-rsa` is an accepted key type (`REQ-004-03`).
 - No command may leave the session unusable: a rejected action (e.g. an aborted
   `key add`) closes the channel cleanly with a non-zero status and does not
   affect later sessions.

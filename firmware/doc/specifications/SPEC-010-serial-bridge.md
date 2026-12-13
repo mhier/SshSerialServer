@@ -38,6 +38,10 @@ client-direction escape.
 
 - `esp_err_t uart_reader_start()` - boot step 7; warning-only on failure
   (`REQ-002-01`).
+- `bool uart_reader_ready()` - true when the history is disabled (degraded
+  mode: the bridge owns RX) or the reader task is running; `console` is
+  refused with a clear error while it is false, so the session task never
+  touches a missing history mutex.
 - `void bridge_attach()` / `void bridge_detach()` - a `console` session
   attaches to the reader's forward path instead of creating its own RX
   (`REQ-008-08`: exactly one component reads UART2 at any time).
@@ -73,8 +77,11 @@ sustained: ~120 B per 10 ms poll vs 4096 B capacity, `REQ-008-08`).
 
 ## Bridge loop (`REQ-008-02`, `REQ-008-03`, `REQ-008-04`)
 
-- Entry: the history snapshot is written to the channel **before** live
-  bytes, so the session never starts with a blank screen.
+- Entry: the bridge attaches to the forward path **before** the history
+  snapshot is written, so bytes received during the replay are buffered in
+  the forward ring (never lost) and follow the replay; the snapshot is then
+  written to the channel before live bytes, so the session never starts with
+  a blank screen.
 - Loop (5-10 ms polling, short timeouts, never blocking): channel input ->
   scan for the escape -> write to UART2; forward ring -> channel send;
   channel EOF check; watchdog feed. One-way latency <= 50 ms

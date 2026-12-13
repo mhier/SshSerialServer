@@ -43,6 +43,11 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
   value is reported (`REQ-009-03/06`); persist mode `open` + duty; soft start.
 - `Result fan_drive_on()` / `Result fan_drive_off()` - runtime only, never
   persisted (`REQ-009-06`, `NFR-000-03`); `on` resumes the stored setting.
+- Every public setter takes the module mutex; the control task reads setting
+  and drive flag, steps the PI loop, applies the duty and publishes the live
+  state in one locked section, so the mutex guards the whole control state
+  ({setting, integrator/stall state, drive flag, live state}), not only the
+  snapshot readers (`SPEC-002` shared-state table).
 - With `CONFIG_APP_FAN_ENABLE=n` the drive calls report "fan drive disabled
   in this build" while the setting is still accepted, persisted and reported
   (`REQ-009-07`).

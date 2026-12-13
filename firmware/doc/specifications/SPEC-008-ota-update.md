@@ -29,11 +29,12 @@ command; it does not outlive that session.
 `header/ota_update.hpp`:
 
 - `esp_err_t ota_begin()` - `esp_ota_get_next_update_partition()` (always the
-  inactive slot, `REQ-006-02`) + `esp_ota_begin()` sized to the slot capacity;
-  IDLE -> WRITING.
-- `esp_err_t ota_write(std::span<const std::uint8_t> data)` - one
-  `esp_ota_write()`; chunks > 4096 B are rejected by the caller contract
-  (bounded writes, `REQ-006-02`); the slot-capacity check rejects a file as
+  inactive slot, `REQ-006-02`) + `esp_ota_begin()` with
+  `OTA_WITH_SEQUENTIAL_WRITES` (lazy per-sector erase: no full-slot erase up
+  front, no long blocking erase during the transfer); IDLE -> WRITING.
+- `esp_err_t ota_write(std::span<const std::uint8_t> data)` - splits the
+  chunk into bounded `esp_ota_write()` calls (<= 4096 B each, `REQ-006-02`);
+  the slot-capacity check rejects a file as
   soon as the capacity is exceeded, not after the whole transfer
   (`REQ-006-03`); progress logged every 256 kB (`REQ-006-05`).
 - `esp_err_t ota_end()` - `esp_ota_end()` validates the image (ESP image
@@ -54,18 +55,25 @@ command; it does not outlive that session.
 
 `header/ota_scp_sink.hpp`:
 
-- `void ota_scp_run(SshChannel &ch)` - drives the wolfSSH SCP receive session
-  for this connection:
+- `bool ota_scp_run(WOLFSSH &ssh, SshChannel &ch)` - drives the wolfSSH SCP
+  receive session for this connection:
   - open: the destination must be `/firmware.bin` (or `firmware.bin`); any
     other path is rejected with a clear SCP error **before any bytes are
     written** (`REQ-006-01`), then `ota_begin()`.
   - write: `ota_write()` per receive callback chunk.
   - complete: `ota_end()` -> on success `ota_commit()` -> send
-    "Update successful; rebooting..." -> `esp_restart()` after 500 ms so the
-    client receives the message (`REQ-006-04`).
+    "Update successful; rebooting..." and return `true` (`REQ-006-04`); the
+    caller then releases the client through the SSH protocol (exit status,
+    channel close) and the `ssh_server` task restarts the device after the
+    session cleanup - the `reboot` command pattern (`SPEC-007`): without the
+    exit status the scp client waits for the connection to die, and the
+    reboot kills the guest before the TCP close reaches it. The reboot
+    decision is based on the commit having succeeded, not on the SCP return
+    code: after the commit the peer may close the channel, which surfaces as
+    `WS_FATAL_ERROR` and must not abort an already committed update.
   - any error (short file, wrong magic, SHA mismatch, write error, capacity
     exceeded): `ota_abort()`, clear SCP error, **the current firmware keeps
-    running** (`REQ-006-03`, `NFR-000-02`).
+    running** (`REQ-006-03`, `NFR-000-02`); returns `false`.
 
 ## Internal interface description
 
