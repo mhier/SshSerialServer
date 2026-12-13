@@ -11,7 +11,7 @@ waiting for its implementation session.
 | Spec | Implements | Content |
 |---|---|---|
 | [SPEC-000](SPEC-000-coding-standard.md) | `NFR-000-13`, `NFR-000-08` | coding standard: modern C++, static-storage/heap policy, RAII wrappers, static tasks, interface/failure conventions, style, grep acceptance check; scope note exempts host test code |
-| [SPEC-001](SPEC-001-build-and-configuration.md) | `REQ-011-01` ... `REQ-011-09` | build system: the two `CMakeLists.txt`, directory layout (incl. `test/host/`), pinned dependencies (`wolfssl/wolfssh = 1.4.20`, `wolfssl/wolfssl = 5.8.2`, latest ESP-IDF 5.x), single `user_settings.h`, full Kconfig option list, partition table, `sdkconfig.defaults`, `FW_VERSION_OVERRIDE`, build hygiene |
+| [SPEC-001](SPEC-001-build-and-configuration.md) | `REQ-011-01` ... `REQ-011-10` | build system: the project and component `CMakeLists.txt` plus the `cmake/` modules, directory layout (incl. `test/host/`), pinned dependencies (`wolfssh = 1.4.20`, `wolfssl = 5.8.2`, ESP-IDF 5.5.6), single `user_settings.h`, full Kconfig option list, partition table, `sdkconfig.defaults`, `FW_VERSION_OVERRIDE`, build hygiene, self-contained build directory (dependency lookup and install, managed pytest, `make`/`make test`/`make flash`) |
 | [SPEC-002](SPEC-002-architecture.md) | `NFR-000-08`, `NFR-000-09` | architecture: module map, design decisions D1-D13 with justifications, boot/session life cycle, task model, shared state and concurrency, external protocols, static memory budget |
 | [SPEC-003](SPEC-003-netif.md) | `REQ-010` | netif: Wi-Fi STA / QEMU OpenCores Ethernet backends behind one ready/socket contract |
 | [SPEC-004](SPEC-004-hostkey.md) | `REQ-003-02` | hostkey: Ed25519 host key generation, LittleFS persistence, fingerprint, regen |

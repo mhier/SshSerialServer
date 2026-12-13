@@ -4,8 +4,7 @@
 **Synopsis:** the two verification layers: Catch2 host unit tests for the
 pure cores and pytest QEMU smoke tests for the integrated firmware.
 **Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
-**Status:** Not Started (revised 2026-12-13 for `REQ-011-10`; the
-2026-12-12 harness is implemented, the automatic test environment is not)
+**Status:** Implemented (2026-12-13)
 
 ---
 
@@ -73,9 +72,13 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
   exported toolchain and QEMU directories, and `LD_LIBRARY_PATH` with the
   tools directory's local libslirp copy when it exists (`SPEC-001-10` step 9).
   `make qemu-tests` therefore works in a shell without an ESP-IDF environment.
-- The harness contract is unchanged: it reads `IDF_PATH` and `IDF_TOOLS_PATH`
-  from the environment and sources `<idf>/export.sh` before every `idf.py` and
-  `esptool.py` call, and prepends the local libslirp copy itself. The tools
+- The harness reads `IDF_PATH`, `IDF_TOOLS_PATH` and `FW_DEPS_DIR` from the
+  environment and sources `<idf>/export.sh` before every `idf.py` and
+  `esptool.py` call, and prepends the local libslirp copy itself. It passes
+  `-G "Unix Makefiles"` and `FW_DEPS_DIR` on to the image builds, which
+  therefore use the generator the project requires (`SPEC-001-10` step 6) and
+  share the installed pytest environment instead of creating one per image.
+  The tools
   directory must therefore be a complete installation that `idf_tools.py
   export` can describe - the property the build tests before it caches a
   candidate (`SPEC-001-10` step 4), and the reason a bare `~/.espressif`
