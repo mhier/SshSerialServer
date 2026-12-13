@@ -15,9 +15,8 @@ keyring-based user authentication, the console command set, Raspberry Pi
 control, serial bridge, fan control and OTA update over SCP.
 
 Verification has two layers, both driven by CTest (see *Build and test*):
-Catch2 host unit tests for the platform-independent cores and the
-pytest-embedded QEMU smoke tests, which exercise the firmware over emulated
-Ethernet and SSH.
+Catch2 host unit tests for the platform-independent cores and the pytest
+QEMU smoke tests, which exercise the firmware over emulated Ethernet and SSH.
 
 Outstanding: operation on the real board (hardware bring-up).
 
@@ -25,70 +24,128 @@ Outstanding: operation on the real board (hardware bring-up).
 
 | Path | Contents |
 | --- | --- |
+| `CMakeLists.txt` | the project file (no source lists) |
+| `cmake/` | build bootstrap and test automation |
 | `src/` | the firmware component: all application sources (component name `src`) |
 | `header/` | the component's public headers |
 | `components/wolfssl/` | vendored wolfSSL 5.8.2 ESP-IDF component with the shared `user_settings.h` |
 | `components/wolfssh/` | ESP-IDF adapter registering the wolfSSH submodule as a component |
 | `external/wolfssh/` | wolfSSH v1.4.20-stable git submodule (upstream sources) |
 | `test/host/` | Catch2 host unit tests (standalone build, no ESP-IDF) |
-| `test/qemu/` | pytest-embedded QEMU harness, its test images and SSH keys |
+| `test/qemu/` | pytest QEMU harness, its test images and SSH keys |
 | `scripts/check_no_heap.py` | build-time check that project code allocates no heap |
 | `doc/` | requirements and specifications |
 
 ## Prerequisites
 
-- ESP-IDF 5.5 with the `esp32` toolchain; `IDF_PATH` set by `export.sh`.
-- QEMU tests: `python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa`, and a
-  Python environment with `pytest-embedded` (kept separate from the IDF
-  Python environment).
+- Linux or macOS, CMake (at least 3.16), GNU make, `git`, and a Python 3 with
+  the `venv` module.
+- Network access for the first configure of a build directory: it fetches
+  whatever is missing (see *Where the dependencies live*).
+- No ESP-IDF environment: `IDF_PATH`, `IDF_TOOLS_PATH` and `export.sh` are not
+  needed and are not used.
+
+The generator must be `Unix Makefiles`; the build-time environment is provided
+by the build directory itself.
 
 ## Get the sources
 
 ```sh
 git clone --recurse-submodules <url>
-# or, in an existing clone:
-git submodule update --init --recursive
 ```
 
-The build fails with an explanatory message while `external/wolfssh` is empty.
+The configure step fetches the wolfSSH submodule itself when it is missing, so
+a plain clone works as well.
 
 ## Build and test
 
 Everything runs through a single CMake build directory:
 
 ```sh
-. "$IDF_PATH/export.sh"
-idf.py -B build set-target esp32             # once per build directory
-cmake --build build                          # build the firmware
-ctest --test-dir build --output-on-failure   # host and QEMU test suites
+cmake -B build                                  # once per build directory
+cmake --build build                             # or: cd build && make
+cd build && make test                           # host unit tests + QEMU tests
+cd build && make flash ESPPORT=/dev/ttyUSB0     # program the board
+cd build && make monitor ESPPORT=/dev/ttyUSB0   # UART0
 ```
 
-The same steps as convenience targets of the build directory:
+The configure step resolves ESP-IDF and its tools, installs what is missing
+under `build/deps/`, fetches the wolfSSH submodule and creates the Python
+environment for the QEMU tests. It reports what it found:
+
+```text
+-- FW: using ESP-IDF v5.5.6 at /home/user/software/sources/esp-idf
+-- FW: using ESP-IDF tools at /home/user/software/tools/espressif
+-- FW: compiler /home/user/software/tools/espressif/tools/xtensa-esp-elf/.../xtensa-esp32-elf-gcc
+-- FW: using pytest 9.2.0 (build/deps/pyvenv/bin/pytest)
+```
+
+The targets of the build directory:
 
 | Command | Effect |
 | --- | --- |
-| `cmake --build build` | build the firmware |
-| `cmake --build build --target host-tests` | host unit tests only (fast gate) |
-| `cmake --build build --target qemu-tests` | QEMU smoke tests only |
-| `cmake --build build --target check` | same as `ctest` |
-| `cmake --build build --target size` | built image sizes |
-| `idf.py -B build -p /dev/ttyUSB0 flash monitor` | flash and monitor via the PROG header |
+| `make` | build the firmware |
+| `make test` | host unit tests and QEMU smoke tests |
+| `make host-tests` | host unit tests only (fast gate) |
+| `make qemu-tests` | QEMU smoke tests only |
+| `make check` | same as `make test` |
+| `make size` | built image sizes |
+| `make flash ESPPORT=<port>` | program the board (default port detection when unset) |
+| `make monitor ESPPORT=<port>` | UART0 monitor, with backtrace decoding |
+| `make help` | all targets |
 
-The QEMU tests need a pytest executable with `pytest-embedded`. Pass it at
-configure time, otherwise the build searches `PATH` and falls back to the IDF
-Python interpreter:
+The QEMU suite builds its own images under `test/qemu/build/` with the same
+build system, so it takes about twenty minutes. The port is chosen at flash
+time with `ESPPORT`; without it esptool detects the board itself. `ESPBAUD`
+sets the baud rate.
 
-```sh
-cmake -B build -DFW_PYTEST_EXECUTABLE="$HOME/venvs/esp32sc-qemu/bin/pytest"
+## Where the dependencies live
+
+Everything the build installs is kept in the build directory and reused on
+every later configure, so only the first configure of a build directory needs
+network access:
+
+```text
+build/
+├── deps/
+│   ├── esp-idf/   ESP-IDF checkout, created only when none was found
+│   ├── tools/     toolchain, QEMU, IDF Python environment
+│   └── pyvenv/    Python virtual environment with the pinned pytest
+├── fw-make.sh     make program that provides the build-time environment
+└── GNUmakefile    same for a make typed in the build directory
 ```
 
-The harness builds its own images under `test/qemu/build/`, so the QEMU suite
-takes several minutes. An interactive session with SSH forwarded to host port
-2222:
+An existing ESP-IDF and tools installation is reused when it is found: the
+build probes `FW_IDF_PATH` and `$IDF_PATH`, then `build/deps/esp-idf`, then
+`~/software/sources/esp-idf`, `~/esp/esp-idf`, `~/esp-idf` and
+`/opt/esp-idf`; for the tools it probes `FW_IDF_TOOLS_PATH` and
+`$IDF_TOOLS_PATH`, then `build/deps/tools`, then `~/.espressif` and
+`~/software/tools/espressif`. A candidate is only used when it really works,
+and the result is cached, so a second configure repeats neither the probe nor
+any download. `cmake -U 'FW_*'` starts the resolution over.
 
-```sh
-idf.py -B build qemu --qemu-extra-args "-nic user,model=open_eth,hostfwd=tcp::2222-:22"
-```
+The cache variables below override the resolution:
+
+| Variable | Meaning |
+| --- | --- |
+| `FW_DEPS_DIR` | root of everything the build installs (default `build/deps`) |
+| `FW_IDF_PATH` | ESP-IDF checkout to use |
+| `FW_IDF_TOOLS_PATH` | tools directory to use |
+| `FW_IDF_VERSION` | ESP-IDF release tag downloaded when none is found (default `v5.5.6`) |
+| `FW_PYTEST_VENV` | environment with the pytest for the QEMU suite |
+| `FW_PYTEST_EXECUTABLE` | pytest to run instead of the managed one |
+
+## Accepted exceptions in the source tree
+
+Four things live in the source tree because the tool that owns them requires
+it; all are generated and none is committed:
+
+| Path | Owner |
+| --- | --- |
+| `managed_components/` | the IDF component manager, which has no override for its location |
+| `external/wolfssh/` | git, which materialises submodules only at their recorded path |
+| `sdkconfig`, `sdkconfig.old` | ESP-IDF, which keeps the generated configuration in the project directory |
+| `test/qemu/build/`, `test/qemu/run/` | the test harness: per-image builds and the ephemeral client key |
 
 ## Documentation
 
