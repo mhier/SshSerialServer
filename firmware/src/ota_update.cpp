@@ -55,13 +55,16 @@ esp_err_t ota_begin()
         return ESP_ERR_INVALID_STATE;
     }
     /* Always the inactive slot (REQ-006-02): the running image is never
-     * overwritten. Sized to the slot capacity (SPEC-008). */
+     * overwritten. Sequential writes (SPEC-008): the slot is erased lazily,
+     * sector by sector, as the data arrives - no full-slot erase up front,
+     * no long blocking erase during the transfer. */
     s_target = esp_ota_get_next_update_partition(nullptr);
     if (s_target == nullptr) {
         ESP_LOGE(TAG, "no inactive OTA slot");
         return ESP_ERR_NOT_FOUND;
     }
-    const esp_err_t err = esp_ota_begin(s_target, s_target->size, &s_handle);
+    const esp_err_t err =
+        esp_ota_begin(s_target, OTA_WITH_SEQUENTIAL_WRITES, &s_handle);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
         return err;
@@ -78,11 +81,6 @@ esp_err_t ota_write(std::span<const std::uint8_t> data)
     if (s_phase != OtaPhase::Writing) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* Bounded writes: chunks > 4096 B are rejected by the caller contract
-     * (REQ-006-02). */
-    if (data.size() > 4096) {
-        return ESP_ERR_INVALID_ARG;
-    }
     /* The slot-capacity check rejects a file as soon as the capacity is
      * exceeded, not after the whole transfer (REQ-006-03). */
     if (s_bytes + data.size() > s_target->size) {
@@ -90,12 +88,20 @@ esp_err_t ota_write(std::span<const std::uint8_t> data)
                  static_cast<unsigned>(s_target->size));
         return ESP_ERR_INVALID_SIZE;
     }
-    const esp_err_t err = esp_ota_write(s_handle, data.data(), data.size());
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
-        return err;
+    /* Bounded writes (REQ-006-02): the scp sink passes whatever wolfSSH
+     * delivers (up to its 32 kB receive buffer), so a larger chunk is split
+     * into one esp_ota_write() per bounded piece. */
+    constexpr std::size_t kMaxWrite = 4096;
+    for (std::size_t off = 0; off < data.size(); off += kMaxWrite) {
+        const std::size_t n =
+            (data.size() - off < kMaxWrite) ? (data.size() - off) : kMaxWrite;
+        const esp_err_t err = esp_ota_write(s_handle, data.data() + off, n);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
+            return err;
+        }
+        s_bytes += n;
     }
-    s_bytes += data.size();
     if (s_bytes - s_last_progress >= kProgressStep) {
         s_last_progress = s_bytes;
         ESP_LOGI(TAG, "OTA progress: %u / %u B", static_cast<unsigned>(s_bytes),

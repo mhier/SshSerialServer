@@ -20,14 +20,21 @@
  *     other path is rejected with a clear SCP error before any bytes are
  *     written (REQ-006-01), then ota_begin();
  *   - write: ota_write() per receive callback chunk;
- *   - complete: ota_end() -> ota_commit() -> "Update successful; rebooting..."
- *     -> esp_restart() after 500 ms so the client receives the message
- *     (REQ-006-04). The message travels as SSH extended data (stderr) so the
- *     SCP acknowledgement stream stays intact;
+ *   - complete: ota_end() -> on success ota_commit() -> "Update successful;
+ *     rebooting..." (REQ-006-04). Returns true when the image committed: the
+ *     caller then releases the client through the SSH protocol (exit status,
+ *     channel close) and the ssh_server task restarts the device after the
+ *     session cleanup - the `reboot` command pattern (SPEC-007); without the
+ *     exit status the scp client waits for the connection to die, and the
+ *     reboot kills the guest before the TCP close reaches it. The message
+ *     travels as SSH extended data (stderr) so the SCP acknowledgement stream
+ *     stays intact;
  *   - any error: ota_abort(), clear SCP error, the current firmware keeps
- *     running (REQ-006-03, NFR-000-02).
- * Does not return after a successful update (the device reboots). */
-void ota_scp_run(WOLFSSH *ssh, util::SshChannel &ch);
+ *     running (REQ-006-03, NFR-000-02); returns false.
+ * The reboot decision is based on the commit having succeeded, not on the SCP
+ * return code: after the commit the peer may close the channel, which surfaces
+ * as WS_FATAL_ERROR and must not abort an already committed update. */
+bool ota_scp_run(WOLFSSH *ssh, util::SshChannel &ch);
 
 /* wolfSSH SCP receive callback entry (WS_CallbackScpRecv), registered by
  * ssh_server on the per-session context; routes the states to ota_update.

@@ -447,6 +447,10 @@ util::Result keyring_clear(std::string_view session_fingerprint)
         return {util::ResultCode::ErrStorage, "NVS unavailable"};
     }
 
+    /* Pass 1: erase the NVS entries and commit before any RAM slot is
+     * cleared. A failure (or a reboot) in between then leaves both views
+     * consistent: the uncommitted NVS edits revert and the RAM still holds
+     * the keys (write-safe protocol, REQ-004-04). */
     std::size_t removed = 0;
     bool kept = false;
     for (std::size_t i = 0; i < kMaxKeys; ++i) {
@@ -466,17 +470,29 @@ util::Result keyring_clear(std::string_view session_fingerprint)
             ESP_LOGE(TAG, "nvs_erase_key(%s) failed: %s", name, esp_err_to_name(err));
             return {util::ResultCode::ErrStorage, "NVS erase failed"};
         }
+        ++removed;
+    }
+    if (removed > 0 && nvs_commit(ns->handle()) != ESP_OK) {
+        ESP_LOGE(TAG, "nvs_commit failed after clear");
+        return {util::ResultCode::ErrStorage, "NVS commit failed"};
+    }
+
+    /* Pass 2: the NVS view is committed; clearing the RAM slots now cannot
+     * fail, so the two views can never diverge. */
+    for (std::size_t i = 0; i < kMaxKeys; ++i) {
+        if (!s_slots[i].used) {
+            continue;
+        }
+        if (std::string_view(s_slots[i].fingerprint,
+                             std::strlen(s_slots[i].fingerprint)) == session_fingerprint) {
+            continue;
+        }
         ESP_LOGI(TAG, "key #%u removed by clear (session %.*s)",
                  static_cast<unsigned>(i),
                  static_cast<int>(session_fingerprint.size() > 20 ? 20
                                                                   : session_fingerprint.size()),
                  session_fingerprint.data());
         s_slots[i] = Slot{};
-        ++removed;
-    }
-    if (nvs_commit(ns->handle()) != ESP_OK) {
-        ESP_LOGE(TAG, "nvs_commit failed after clear");
-        return {util::ResultCode::ErrStorage, "NVS commit failed"};
     }
 
     std::snprintf(s_reply, sizeof(s_reply), "cleared %u key(s)%s",

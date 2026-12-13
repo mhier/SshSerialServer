@@ -52,8 +52,13 @@ menu "ESP32SerialConsole application"
 
   config APP_SSH_CMD_MAX_LEN
     int "Maximum exec command length (bytes)"
-    default 512
+    default 1024
     range 128 4096
+    help
+      Bound on the exec command string (REQ-005-07). The default must fit a
+      full RSA-4096 authorized_keys line (about 740 characters plus the
+      "key add" prefix and a comment), because ssh-rsa is an accepted key
+      type (REQ-004-03).
 
   # --- Board I/O: fan (SPEC-011, REQ-009) ------------------------------------
   config APP_FAN_ENABLE

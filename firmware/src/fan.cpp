@@ -43,9 +43,12 @@ constexpr const char *kRecordName = "conf";
 StackType_t s_task_stack[kTaskStackBytes / sizeof(StackType_t)];
 StaticTask_t s_task_tcb;
 
-/* Protected by s_mutex (SPEC-002 shared-state table: fan setting + live
- * state, small mutex). Static binary semaphore = the mutex (SPEC-000:
- * static-allocation APIs only). */
+/* Protected by s_mutex (SPEC-002 shared-state table): the whole fan control
+ * state - setting, control law (integrator/stall), drive flag and live state
+ * - is task-owned by fan_task; the public setters and fan_task hold the same
+ * small mutex, so a fan command can never interleave with the control cycle.
+ * Static binary semaphore = the mutex (SPEC-000: static-allocation APIs
+ * only). */
 StaticSemaphore_t s_mutex_buffer;
 SemaphoreHandle_t s_mutex = nullptr;
 
@@ -268,42 +271,35 @@ void fan_task(void *)
             hz = fan_core::pulses_to_tacho_hz(pulses, config::kFanWindowMs);
         }
 
+        /* One locked section per iteration: read the setting and drive flag,
+         * step the control law, apply the duty and publish the live state,
+         * so the mutex guards the whole control state and a fan command can
+         * never interleave with the control cycle (SPEC-002, SPEC-011). */
         bool drive_on = false;
+        fan_core::DriveState now_state = fan_core::DriveState::Off;
+        FanLiveState live = {};
+        live.rpm = rpm;
+        live.tacho_hz = hz;
         if (take_lock()) {
             drive_on = s_drive_enabled;
-            give_lock();
-        }
-
-        fan_core::Mode mode;
-        std::int32_t setpoint;
-        int open_duty;
-        if (take_lock()) {
-            mode = setting_mode();
-            setpoint = s_setting.setpoint_rpm;
-            open_duty = s_setting.duty_pct;
+            if (drive_on) {
+                fan_core::step(s_core, s_cfg, setting_mode(), s_setting.setpoint_rpm,
+                               s_setting.duty_pct, rpm, hz, config::kFanWindowMs);
+                fan_drive_apply(s_core.applied_duty_pct);
+            }
+            now_state = s_core.state;
+            live.state = drive_on ? static_cast<FanDriveState>(s_core.state) : FanDriveState::Off;
+            live.duty_pct = drive_on ? static_cast<std::uint8_t>(s_core.applied_duty_pct) : 0;
+            s_live = live;
             give_lock();
         } else {
-            mode = fan_core::Mode::Open;
-            setpoint = config::kFanDefaultSetpointRpm;
-            open_duty = config::kFanDefaultDutyPct;
+            /* Lock unavailable (cannot happen after fan_init()): no control
+             * action this iteration, report the drive as off. */
+            live.state = FanDriveState::Off;
+            live.duty_pct = 0;
         }
 
         if (drive_on) {
-            fan_core::step(s_core, s_cfg, mode, setpoint, open_duty, rpm, hz,
-                           config::kFanWindowMs);
-            fan_drive_apply(s_core.applied_duty_pct);
-        }
-
-        if (take_lock()) {
-            s_live.state = drive_on ? static_cast<FanDriveState>(s_core.state) : FanDriveState::Off;
-            s_live.duty_pct = drive_on ? static_cast<std::uint8_t>(s_core.applied_duty_pct) : 0;
-            s_live.rpm = rpm;
-            s_live.tacho_hz = hz;
-            give_lock();
-        }
-
-        if (drive_on) {
-            const fan_core::DriveState now_state = s_core.state;
             if (now_state != last_state) {
                 if (now_state == fan_core::DriveState::Stall) {
                     ESP_LOGW(TAG, "fan stall detected (rpm %d < %d)", static_cast<int>(rpm),
@@ -408,8 +404,12 @@ FanLiveState fan_live_state()
 
 util::Result fan_set_closed(std::optional<std::int32_t> rpm)
 {
+    if (!take_lock()) {
+        return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
+    }
     const std::int32_t setpoint = rpm.value_or(s_setting.setpoint_rpm);
     if (setpoint < config::kFanRpmMin || setpoint > config::kFanRpmMax) {
+        give_lock();
         return {util::ResultCode::ErrUsage, "setpoint out of range"};
     }
 
@@ -419,11 +419,7 @@ util::Result fan_set_closed(std::optional<std::int32_t> rpm)
     s_setting.source = FanSettingSource::Nvs;
 
     const bool changed = std::memcmp(&previous, &s_setting, sizeof(s_setting)) != 0;
-    if (changed && !persist_setting()) {
-        /* The new setting still applies at runtime; the failed store is
-         * reported as an error (REQ-009-06). */
-        return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};
-    }
+    const bool store_failed = changed && !persist_setting();
 
     if (s_hw_ok) {
         s_core.integrator = 0.0f;
@@ -433,15 +429,25 @@ util::Result fan_set_closed(std::optional<std::int32_t> rpm)
         s_drive_enabled = true;
         fan_core::enable_ramp(s_core); /* soft start */
     }
+    give_lock();
 
+    if (store_failed) {
+        /* The new setting still applies at runtime; the failed store is
+         * reported as an error (REQ-009-06). */
+        return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};
+    }
     return {util::ResultCode::Ok, "closed loop"};
 }
 
 util::Result fan_set_open(std::optional<int> pct)
 {
+    if (!take_lock()) {
+        return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
+    }
     int duty = pct.value_or(s_setting.duty_pct);
     bool clamped = false;
     if (duty == 0) {
+        give_lock();
         return {util::ResultCode::ErrUsage, "use 'fan off' to stop the drive"};
     }
     if (duty < config::kFanDutyMin) {
@@ -459,9 +465,7 @@ util::Result fan_set_open(std::optional<int> pct)
     s_setting.source = FanSettingSource::Nvs;
 
     const bool changed = std::memcmp(&previous, &s_setting, sizeof(s_setting)) != 0;
-    if (changed && !persist_setting()) {
-        return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};
-    }
+    const bool store_failed = changed && !persist_setting();
 
     if (s_hw_ok) {
         s_core.integrator = 0.0f;
@@ -471,7 +475,11 @@ util::Result fan_set_open(std::optional<int> pct)
         s_drive_enabled = true;
         fan_core::enable_ramp(s_core); /* soft start */
     }
+    give_lock();
 
+    if (store_failed) {
+        return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};
+    }
     static char reply[64];
     if (clamped) {
         std::snprintf(reply, sizeof(reply), "open loop duty clamped to %d%% (applied)", duty);
@@ -489,12 +497,16 @@ util::Result fan_drive_on()
     if (!s_hw_ok) {
         return {util::ResultCode::ErrStorage, "fan hardware unavailable"};
     }
+    if (!take_lock()) {
+        return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
+    }
     s_core.integrator = 0.0f;
     s_core.stall_latched = false;
     s_core.stall_samples = 0;
     s_core.state = static_cast<fan_core::DriveState>(FanDriveState::Running);
     s_drive_enabled = true;
     fan_core::enable_ramp(s_core); /* resume the stored setting via soft start */
+    give_lock();
     return {util::ResultCode::Ok, "fan drive enabled"};
 #endif
 }
@@ -507,9 +519,13 @@ util::Result fan_drive_off()
     if (!s_hw_ok) {
         return {util::ResultCode::ErrStorage, "fan hardware unavailable"};
     }
+    if (!take_lock()) {
+        return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
+    }
     s_drive_enabled = false;
     fan_core::stop_drive(s_core); /* duty 0; runtime only, never persisted */
     fan_drive_apply(0);           /* keep the timer running for an instant restart */
+    give_lock();
     return {util::ResultCode::Ok, "fan drive stopped"};
 #endif
 }

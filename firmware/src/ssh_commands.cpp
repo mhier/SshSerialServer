@@ -29,7 +29,10 @@
 
 namespace {
 
-std::string_view s_session_fingerprint;
+/* Copy of the authenticated session's fingerprint: ssh_server hands over a
+ * view into its per-session stack buffer, which dangles once the session
+ * ends. The copy removes the dangling-view hazard entirely. */
+char s_session_fingerprint[util::kFingerprintMaxLen] = {};
 bool s_reboot_pending = false;
 
 /* Static reply buffers: command output is written straight to the channel;
@@ -337,7 +340,9 @@ int cmd_qemu_uart_feed(util::SshChannel &ch, std::string_view arg)
 
 void ssh_commands_set_session_fingerprint(std::string_view fingerprint)
 {
-    s_session_fingerprint = fingerprint;
+    std::strncpy(s_session_fingerprint, fingerprint.data(),
+                 sizeof(s_session_fingerprint) - 1);
+    s_session_fingerprint[sizeof(s_session_fingerprint) - 1] = '\0';
 }
 
 bool ssh_commands_reboot_pending()
@@ -357,13 +362,27 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
 
     switch (cmd.verb) {
     case cmd_core::Verb::Console: {
+        /* Refuse while the history reader is not running: the session task
+         * would take a mutex that was never created (REQ-005-07). */
+        if (!uart_reader_ready()) {
+            err_out(ch, "console unavailable: the UART history reader is not running");
+            return 1;
+        }
         BridgeResult result = BridgeResult::Eof;
         serial_bridge_run(ch, result);
         return 0; /* clean end (REQ-005: console exits 0 on clean end) */
     }
     case cmd_core::Verb::Restart:
+        if (!rpi_control_ready()) {
+            err_out(ch, "rpi control unavailable (initialisation failed)");
+            return 1;
+        }
         return wait_sequence(ch, "restart", rpi_restart());
     case cmd_core::Verb::Recovery:
+        if (!rpi_control_ready()) {
+            err_out(ch, "rpi control unavailable (initialisation failed)");
+            return 1;
+        }
         return wait_sequence(ch, "recovery", rpi_recovery());
     case cmd_core::Verb::Status:
         cmd_status(ch);

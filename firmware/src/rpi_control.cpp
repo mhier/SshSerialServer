@@ -10,6 +10,7 @@
  * a hardware-checklist item (REQ-007-07). */
 #include "rpi_control.hpp"
 
+#include <atomic>
 #include <optional>
 
 #include "config.hpp"
@@ -37,11 +38,20 @@ constexpr std::uint32_t kTimeoutMarginMs = 5000;
 StackType_t s_task_stack[kTaskStackBytes / sizeof(StackType_t)];
 StaticTask_t s_task_tcb;
 TaskHandle_t s_task = nullptr;
+bool s_ready = false;
+
+/* Atomic mirrors of the sequence state, read by the SSH task in the handle's
+ * 10 ms poll loop while the RPi task writes them: a plain bool could be read
+ * stale, making the SSH task wait for the full timeout though the sequence
+ * finished. The slot state itself is task-internal: the SSH task writes it
+ * before xTaskNotifyGive() (the notification is the synchronisation point),
+ * the RPi task reads it after. */
+std::atomic<bool> s_active{false};
+std::atomic<bool> s_timed_out{false};
 
 struct Slot {
     rpi_seq::State state;
     std::uint32_t start_ms = 0;
-    bool timed_out = false;
 };
 Slot s_slot;
 
@@ -113,7 +123,7 @@ void task_loop(void *)
                 s_gpio.set_boot_sel(false);
                 s_slot.state.active = false;
                 s_slot.state.phase = rpi_seq::Phase::Done;
-                s_slot.timed_out = true;
+                s_timed_out.store(true, std::memory_order_release);
                 ESP_LOGE(TAG, "sequence timed out after %u ms; GPIOs at safe states",
                          static_cast<unsigned>(now - s_slot.start_ms));
                 break;
@@ -129,6 +139,7 @@ void task_loop(void *)
             vTaskDelay(pdMS_TO_TICKS(kStepMs));
         }
 
+        s_active.store(false, std::memory_order_release);
         esp_task_wdt_delete(nullptr);
         ESP_LOGI(TAG, "sequence finished");
     }
@@ -138,12 +149,12 @@ void task_loop(void *)
 
 bool SequenceHandle::done() const
 {
-    return !s_slot.state.active;
+    return !s_active.load(std::memory_order_acquire);
 }
 
 bool SequenceHandle::timed_out() const
 {
-    return s_slot.timed_out;
+    return s_timed_out.load(std::memory_order_acquire);
 }
 
 esp_err_t rpi_control_init()
@@ -171,33 +182,41 @@ esp_err_t rpi_control_init()
         ESP_LOGE(TAG, "task creation failed");
         return ESP_FAIL;
     }
+    s_ready = true;
     return ESP_OK;
+}
+
+bool rpi_control_ready()
+{
+    return s_ready;
 }
 
 std::optional<SequenceHandle> rpi_restart()
 {
-    if (rpi_seq::is_active(s_slot.state)) {
-        return std::nullopt; /* only one sequence at a time */
+    if (s_task == nullptr || s_active.load(std::memory_order_acquire)) {
+        return std::nullopt; /* control missing, or only one sequence at a time */
     }
-    s_slot.timed_out = false;
+    s_timed_out.store(false, std::memory_order_relaxed);
     s_slot.start_ms = now_ms();
     if (!rpi_seq::start(s_slot.state, rpi_seq::Kind::Restart, s_slot.start_ms, s_gpio)) {
         return std::nullopt;
     }
+    s_active.store(true, std::memory_order_release);
     xTaskNotifyGive(s_task);
     return SequenceHandle(0);
 }
 
 std::optional<SequenceHandle> rpi_recovery()
 {
-    if (rpi_seq::is_active(s_slot.state)) {
-        return std::nullopt;
+    if (s_task == nullptr || s_active.load(std::memory_order_acquire)) {
+        return std::nullopt; /* control missing, or only one sequence at a time */
     }
-    s_slot.timed_out = false;
+    s_timed_out.store(false, std::memory_order_relaxed);
     s_slot.start_ms = now_ms();
     if (!rpi_seq::start(s_slot.state, rpi_seq::Kind::Recovery, s_slot.start_ms, s_gpio)) {
         return std::nullopt;
     }
+    s_active.store(true, std::memory_order_release);
     xTaskNotifyGive(s_task);
     return SequenceHandle(0);
 }

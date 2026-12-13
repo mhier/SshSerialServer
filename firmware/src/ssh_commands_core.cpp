@@ -2,6 +2,8 @@
  * (ssh_commands_core.hpp). Host-tested (SPEC-012); no ESP-IDF. */
 #include "ssh_commands_core.hpp"
 
+#include <limits>
+
 #include "util.hpp"
 
 namespace cmd_core {
@@ -73,18 +75,22 @@ std::optional<std::int32_t> parse_uint(std::string_view tok)
     if (tok.empty()) {
         return std::nullopt;
     }
-    std::int32_t value = 0;
+    /* Unsigned accumulation with an explicit bound: signed arithmetic
+     * overflowed (UB) for values above INT32_MAX, and a wrap guard on the
+     * old value missed wraps landing above it ("500000000" silently yielded
+     * 705032704). Anything above INT32_MAX is rejected here; the command's
+     * own range checks bound the value further. */
+    std::uint64_t value = 0;
     for (const char ch : tok) {
         if (ch < '0' || ch > '9') {
             return std::nullopt;
         }
-        const std::int32_t next = value * 10 + (ch - '0');
-        if (next < value) { /* overflow */
+        value = value * 10 + static_cast<std::uint64_t>(ch - '0');
+        if (value > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) {
             return std::nullopt;
         }
-        value = next;
     }
-    return value;
+    return static_cast<std::int32_t>(value);
 }
 
 Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_commands)
@@ -172,8 +178,14 @@ Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_com
             }
         } else if (util::iequals(sub, "on")) {
             c.fan_sub = FanSub::On;
+            if (n > 2) {
+                return err("too many arguments");
+            }
         } else if (util::iequals(sub, "off")) {
             c.fan_sub = FanSub::Off;
+            if (n > 2) {
+                return err("too many arguments");
+            }
         } else {
             /* "fan <rpm>": closed loop with the given setpoint. */
             c.fan_rpm = parse_uint(sub);

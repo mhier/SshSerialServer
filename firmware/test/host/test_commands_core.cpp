@@ -145,3 +145,49 @@ TEST_CASE("parser: integer parsing is strict", "[REQ-005-07]")
     REQUIRE_FALSE(cmd_core::parse_uint("-1").has_value());
     REQUIRE_FALSE(cmd_core::parse_uint("99999999999999").has_value()); /* overflow */
 }
+TEST_CASE("parser: parse_uint rejects the signed-overflow wrap cases",
+          "[REQ-005-07]")
+{
+    /* INT32_MAX and below are accepted. */
+    REQUIRE(cmd_core::parse_uint("0").value_or(-1) == 0);
+    REQUIRE(cmd_core::parse_uint("2147483647").value_or(-1) == 2147483647);
+    /* Above INT32_MAX is rejected: the old signed arithmetic overflowed (UB)
+     * and its wrap guard missed wraps landing above the old value. */
+    REQUIRE_FALSE(cmd_core::parse_uint("2147483648").has_value());
+    /* The documented wrap case: 5000000000 * ... overflowed int32 and
+     * silently yielded 705032704 instead of being rejected. */
+    REQUIRE_FALSE(cmd_core::parse_uint("5000000000").has_value());
+    REQUIRE_FALSE(cmd_core::parse_uint("7050327040").has_value());
+}
+
+TEST_CASE("parser: value-less fan sub-commands reject extra arguments",
+          "[REQ-005-02][REQ-009-06]")
+{
+    REQUIRE_FALSE(parse("fan on extra").error.empty());
+    REQUIRE(parse("fan on extra").exit_status != 0);
+    REQUIRE_FALSE(parse("fan off 1").error.empty());
+    REQUIRE(parse("fan off 1").exit_status != 0);
+    /* The accepted forms still parse. */
+    REQUIRE(parse("fan on").fan_sub == cmd_core::FanSub::On);
+    REQUIRE(parse("fan off").fan_sub == cmd_core::FanSub::Off);
+}
+
+TEST_CASE("parser: an RSA-4096 authorized_keys line fits the command cap",
+          "[REQ-004-03][REQ-005-07]")
+{
+    /* A full RSA-4096 authorized_keys line is about 740 characters; the old
+     * 512 B default made `key add` impossible for such keys even though
+     * ssh-rsa is accepted. The production cap is CONFIG_APP_SSH_CMD_MAX_LEN
+     * (default 1024). */
+    constexpr std::size_t kProdCap = 1024;
+    const std::string blob(700, 'A'); /* base64-sized body */
+    const std::string line = "key add ssh-rsa " + blob + " comment@host";
+    REQUIRE(line.size() > 700);
+    const auto ok = cmd_core::parse(line, kProdCap, false);
+    REQUIRE(ok.key_sub == cmd_core::KeySub::Add);
+    REQUIRE(ok.key_arg == "ssh-rsa " + blob + " comment@host");
+    /* The old 512 B cap rejects the same line. */
+    const auto too_long = cmd_core::parse(line, 512, false);
+    REQUIRE_FALSE(too_long.error.empty());
+    REQUIRE(too_long.exit_status != 0);
+}

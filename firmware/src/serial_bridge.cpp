@@ -68,6 +68,9 @@ StaticSemaphore_t s_forward_mutex_buffer;
 SemaphoreHandle_t s_forward_mutex = nullptr;
 std::atomic<bool> s_bridge_attached{false};
 bool s_overflow_logged = false;
+/* True once uart_reader_start() succeeded; the history mutexes exist only
+ * then, so `console` is refused while it is false (REQ-005-07). */
+bool s_reader_ready = false;
 
 void forward_push(const std::uint8_t *data, std::size_t len)
 {
@@ -298,10 +301,22 @@ esp_err_t uart_reader_start()
         ESP_LOGE(TAG, "uart_reader task creation failed");
         return ESP_FAIL;
     }
+    s_reader_ready = true;
     ESP_LOGI(TAG, "UART2 history reader started (%u B history, %u ms poll)",
              static_cast<unsigned>(config::kHistoryBytes),
              static_cast<unsigned>(config::kHistoryPollMs));
     return ESP_OK;
+#endif
+}
+
+bool uart_reader_ready()
+{
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    return s_reader_ready;
+#else
+    /* Degraded mode: no reader exists by design; the bridge owns RX for its
+     * duration only (REQ-008-08). */
+    return true;
 #endif
 }
 
@@ -332,6 +347,21 @@ void serial_bridge_run(util::SshChannel &ch, BridgeResult &out)
 {
     out = BridgeResult::Eof;
 
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    if (!s_reader_ready) {
+        /* Defensive guard: the reader task never started (boot step 7
+         * failed), so the history mutexes do not exist. cmd_console refuses
+         * `console` before calling here (REQ-005-07). */
+        ESP_LOGW(TAG, "console requested but the history reader is not running");
+        return;
+    }
+#endif
+
+    /* Attach before the snapshot: bytes received during the replay are
+     * buffered in the forward ring (never lost) and follow the replay in
+     * order (REQ-008-07/08). */
+    bridge_attach();
+
     /* Entry: the history snapshot is written to the channel before live
      * bytes, so the session never starts with a blank screen. Byte-exact and
      * unlabelled - no marker, separator, prefix or trailing text (the client
@@ -356,8 +386,6 @@ void serial_bridge_run(util::SshChannel &ch, BridgeResult &out)
         }
     }
 #endif
-
-    bridge_attach();
 
     /* Loop: 5-10 ms polling, short timeouts, never blocking. One-way latency
      * <= 50 ms (NFR-000-07); raw transparency: no CR/LF translation, no echo,

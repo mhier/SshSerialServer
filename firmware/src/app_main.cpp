@@ -170,7 +170,10 @@ extern "C" void app_main()
     }
 
     /* --- 5. SSH server (failure fatal) ---------------------------------------- */
-    ssh_server_start();
+    err = ssh_server_start();
+    if (err != ESP_OK) {
+        fatal("ssh_server_start", err);
+    }
 
     /* --- 6. Fan (warning-only; gated by CONFIG_APP_FAN_ENABLE) ---------------- */
     err = fan_init();

@@ -92,7 +92,11 @@ esp_err_t backend_init()
     if (s_netif == nullptr) {
         return ESP_FAIL;
     }
-    esp_netif_set_hostname(s_netif, config::kHostname);
+    const esp_err_t host_err = esp_netif_set_hostname(s_netif, config::kHostname);
+    if (host_err != ESP_OK) {
+        ESP_LOGW(TAG, "hostname '%s' not set: %s", config::kHostname,
+                 esp_err_to_name(host_err));
+    }
 
     wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_cfg));
@@ -116,9 +120,16 @@ esp_err_t backend_init()
                  sizeof(wifi_config.sta.ssid) - 1);
     std::strncpy(reinterpret_cast<char *>(wifi_config.sta.password),
                  CONFIG_APP_WIFI_PASSWORD, sizeof(wifi_config.sta.password) - 1);
+    /* Explicit WPA2-PSK: an unset authmode leaves the driver default, and an
+     * open access point with the same SSID must never be joined (the driver
+     * default mitigates this for 8+ character PSKs; explicit is the correct
+     * hardening). */
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
+    /* Modem power save off: it adds latency and jitter to SSH sessions. */
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_start());
 
     s_ready = true;

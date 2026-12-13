@@ -16,7 +16,9 @@
 
 /* Value type into the static sequence slot (no heap). The handle is an
  * opaque token: the SSH task polls done()/timed_out() in a 10 ms loop while
- * feeding the watchdog and checking the channel EOF (REQ-007-04). */
+ * feeding the watchdog and checking the channel EOF (REQ-007-04). The flags
+ * are atomic mirrors of the sequence state: written by the RPi task, read by
+ * the SSH task without a barrier. */
 class SequenceHandle {
 public:
     /* True once the sequence finished (GPIOs back at safe states). */
@@ -38,6 +40,11 @@ private:
  * asserted = low), then create the task. Runs before any other board function
  * (REQ-007-01). */
 esp_err_t rpi_control_init();
+
+/* False when initialisation failed (GPIO config or task creation): the
+ * restart/recovery commands answer with an error text instead of notifying a
+ * missing task. */
+bool rpi_control_ready();
 
 /* Request the restart sequence (power cycle, REQ-007-02); empty if one is
  * already running (only one sequence at a time). */

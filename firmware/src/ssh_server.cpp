@@ -45,6 +45,20 @@ static const char *TAG = "ssh";
 constexpr UBaseType_t kTaskPriority = 7;
 constexpr std::uint32_t kTaskStackBytes = 8192;
 
+/* The session socket carries a 1 s receive timeout, so a stalled peer makes
+ * the blocking wolfSSH I/O return WS_WANT_READ/WS_WANT_WRITE instead of
+ * hanging the task; the accept loops retry while feeding the watchdog and
+ * give up after this many consecutive idle retries (~120 s without a byte),
+ * which frees the session for a dead or stalled peer (REQ-002-06,
+ * REQ-003-07). */
+constexpr int kSocketRecvTimeoutS = 1;
+constexpr int kAcceptIdleRetries = 120;
+
+/* write_stdout() bound on a stuck peer window: ~5 s of WINDOW_FULL before
+ * the write is abandoned (REQ-003). */
+constexpr int kWindowFullRetries = 500;
+constexpr int kWindowFullDelayMs = 10;
+
 namespace {
 
 /* --- Per-session state ------------------------------------------------------
@@ -96,20 +110,66 @@ private:
  * write_stdout/write_stderr map to wolfSSH channel data / extended data;
  * read_input services the socket first (select + worker) so channel input
  * arrives, then reads the buffered channel data. Every send is flushed by
- * wolfSSH immediately (SendChannelData ends in wolfSSH_SendPacket). */
+ * wolfSSH immediately (SendChannelData ends in wolfSSH_SendPacket).
+ *
+ * The channel is NOT cached as a pointer: wolfSSH frees the channel object
+ * when the peer sends CHANNEL_CLOSE (DoChannelClose -> ChannelRemove ->
+ * ChannelDelete), so every operation re-resolves it by channel ID through
+ * wolfSSH_ChannelNext() and treats a gone channel as closed (REQ-003-07).
+ * Connection-level errors surfaced by the worker (socket reset, keepalive
+ * failure) set the dead flag, which ends the bridge loop and the session
+ * instead of looping forever on a dead connection (REQ-008-04). */
 class WolfsshChannel : public util::SshChannel {
 public:
-    WolfsshChannel(WOLFSSH *ssh, WOLFSSH_CHANNEL *channel) : ssh_(ssh), channel_(channel) {}
+    WolfsshChannel(WOLFSSH *ssh, WOLFSSH_CHANNEL *channel) : ssh_(ssh)
+    {
+        if (channel != nullptr) {
+            word32 id = 0;
+            if (wolfSSH_ChannelGetId(channel, &id, WS_CHANNEL_ID_SELF) == WS_SUCCESS) {
+                channel_id_ = id;
+                have_channel_ = true;
+            }
+        }
+    }
 
     bool write_stdout(std::string_view data) override
     {
-        if (channel_ == nullptr || data.empty()) {
-            return channel_ != nullptr;
+        if (ssh_ == nullptr || data.empty()) {
+            return ssh_ != nullptr;
         }
-        const int n = wolfSSH_ChannelSend(channel_,
-                                          reinterpret_cast<const byte *>(data.data()),
-                                          static_cast<word32>(data.size()));
-        return n >= 0;
+        /* Send until every byte is buffered: SendChannelData clamps to the
+         * peer window, the peer maximum packet size and the local maximum,
+         * so one call can send less than requested. A full peer window is
+         * flow control, not an error: service the socket so a WINDOW_ADJUST
+         * can arrive, then retry, bounded. */
+        std::size_t sent = 0;
+        int window_retries = 0;
+        while (sent < data.size()) {
+            WOLFSSH_CHANNEL *const channel = find_channel();
+            if (channel == nullptr || dead_) {
+                return false;
+            }
+            const int n = wolfSSH_ChannelSend(
+                channel, reinterpret_cast<const byte *>(data.data()) + sent,
+                static_cast<word32>(data.size() - sent));
+            if (n > 0) {
+                sent += static_cast<std::size_t>(n);
+                window_retries = 0;
+            } else if (n == WS_WINDOW_FULL) {
+                service_socket();
+                if (++window_retries > kWindowFullRetries) {
+                    ESP_LOGW(TAG, "peer window stuck full; %u of %u bytes sent",
+                             static_cast<unsigned>(sent),
+                             static_cast<unsigned>(data.size()));
+                    return false;
+                }
+                esp_task_wdt_reset();
+                vTaskDelay(pdMS_TO_TICKS(kWindowFullDelayMs));
+            } else {
+                return false; /* a real send error */
+            }
+        }
+        return true;
     }
 
     bool write_stderr(std::string_view data) override
@@ -120,30 +180,41 @@ public:
         const int n = wolfSSH_extended_data_send(
             ssh_, reinterpret_cast<byte *>(const_cast<char *>(data.data())),
             static_cast<word32>(data.size()));
-        return n >= 0;
+        return n >= 0 && !dead_;
     }
 
     bool is_eof() override
     {
-        return channel_ != nullptr && wolfSSH_ChannelGetEof(channel_) != 0;
+        if (ssh_ == nullptr || dead_) {
+            return true;
+        }
+        WOLFSSH_CHANNEL *const channel = find_channel();
+        /* A gone channel is a closed channel: the peer sent CHANNEL_CLOSE
+         * and wolfSSH already freed the object. */
+        return channel == nullptr || wolfSSH_ChannelGetEof(channel) != 0;
     }
 
     std::size_t read_input(std::uint8_t *out, std::size_t cap) override
     {
         service_socket();
-        if (channel_ == nullptr || cap == 0) {
+        if (dead_ || cap == 0) {
             return 0;
         }
-        const int n = wolfSSH_ChannelRead(channel_, out, static_cast<word32>(cap));
+        WOLFSSH_CHANNEL *const channel = find_channel();
+        if (channel == nullptr) {
+            return 0;
+        }
+        const int n = wolfSSH_ChannelRead(channel, out, static_cast<word32>(cap));
         return (n > 0) ? static_cast<std::size_t>(n) : 0;
     }
 
     /* Non-blocking socket service: when the peer sent something, run the
      * wolfSSH worker (processes packets, buffers channel data, flushes
-     * pending output). */
+     * pending output). A connection-level error marks the session dead;
+     * flow-control and rekey states are transient and do not. */
     void service_socket()
     {
-        if (ssh_ == nullptr) {
+        if (ssh_ == nullptr || dead_) {
             return;
         }
         const int fd = wolfSSH_get_fd(ssh_);
@@ -157,12 +228,41 @@ public:
         if (select(fd + 1, &readfds, nullptr, nullptr, &tv) > 0) {
             word32 last_channel = 0;
             wolfSSH_worker(ssh_, &last_channel);
+            const int err = wolfSSH_get_error(ssh_);
+            if (err != WS_SUCCESS && err != WS_WANT_READ && err != WS_WANT_WRITE &&
+                err != WS_WINDOW_FULL && err != WS_REKEYING && err != WS_CHANNEL_CLOSED) {
+                ESP_LOGW(TAG, "connection error during servicing: %s",
+                         wolfSSH_get_error_name(ssh_) != nullptr
+                             ? wolfSSH_get_error_name(ssh_)
+                             : "?");
+                dead_ = true;
+            }
         }
     }
 
 private:
+    /* Re-resolve the session channel by ID; nullptr once the peer closed it
+     * (wolfSSH then frees the channel object). */
+    WOLFSSH_CHANNEL *find_channel()
+    {
+        if (ssh_ == nullptr || !have_channel_) {
+            return nullptr;
+        }
+        for (WOLFSSH_CHANNEL *channel = wolfSSH_ChannelNext(ssh_, nullptr);
+             channel != nullptr; channel = wolfSSH_ChannelNext(ssh_, channel)) {
+            word32 id = 0;
+            if (wolfSSH_ChannelGetId(channel, &id, WS_CHANNEL_ID_SELF) == WS_SUCCESS &&
+                id == channel_id_) {
+                return channel;
+            }
+        }
+        return nullptr;
+    }
+
     WOLFSSH *ssh_;
-    WOLFSSH_CHANNEL *channel_;
+    word32 channel_id_ = 0;
+    bool have_channel_ = false;
+    bool dead_ = false;
 };
 
 /* --- Authentication (REQ-003-03) --------------------------------------------
@@ -251,6 +351,11 @@ extern "C" int channel_req_subsys_cb(WOLFSSH_CHANNEL *channel, void *ctx)
 
 /* --- Session handling -------------------------------------------------------- */
 
+/* Set by handle_session when an scp session committed an image: the task
+ * restarts the device once the session is cleaned up (the `reboot` command
+ * pattern, SPEC-007/008). */
+bool s_scp_reboot_pending = false;
+
 void service_until_close(WOLFSSH *ssh, int fd)
 {
     /* After the command output and the exit status are on the wire, service
@@ -285,6 +390,7 @@ void service_until_close(WOLFSSH *ssh, int fd)
 const char *handle_session(int client_fd)
 {
     SessionCtx sctx;
+    s_scp_reboot_pending = false;
 
     /* TCP keepalive: a dead peer is detected and the session freed instead
      * of hanging the task forever (REQ-002-06). */
@@ -296,6 +402,12 @@ const char *handle_session(int client_fd)
     setsockopt(client_fd, IPPROTO_TCP, TCP_KEEPIDLE, &keep_idle, sizeof(keep_idle));
     setsockopt(client_fd, IPPROTO_TCP, TCP_KEEPINTVL, &keep_intvl, sizeof(keep_intvl));
     setsockopt(client_fd, IPPROTO_TCP, TCP_KEEPCNT, &keep_cnt, sizeof(keep_cnt));
+    /* Receive timeout: a stalled peer makes the blocking wolfSSH I/O return
+     * WS_WANT_READ/WS_WANT_WRITE instead of hanging the task; the accept
+     * loops below retry while feeding the watchdog (REQ-002-06). */
+    timeval rcv_timeout = {};
+    rcv_timeout.tv_sec = kSocketRecvTimeoutS;
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
 
     /* Fresh context per session: the host key is re-read, so `hostkey regen`
      * takes effect from the next handshake. */
@@ -333,26 +445,66 @@ const char *handle_session(int client_fd)
     wolfSSH_SetScpRecvCtx(session.get(), &sctx);
     wolfSSH_set_fd(session.get(), client_fd);
 
-    const int r = wolfSSH_accept(session.get());
-    const char *reason = "handshake-error";
+    /* Drive the handshake to completion: with the receive timeout a stalled
+     * peer makes wolfSSH_accept return WS_WANT_READ/WS_WANT_WRITE instead of
+     * blocking forever; retry while feeding the watchdog, bounded so a dead
+     * or stalled peer frees the session (REQ-002-06, REQ-003-07). */
+    int r = WS_WANT_READ;
+    int idle_retries = 0;
+    bool idle_timeout = false;
+    while (r == WS_WANT_READ || r == WS_WANT_WRITE) {
+        r = wolfSSH_accept(session.get());
+        if (r == WS_WANT_READ || r == WS_WANT_WRITE) {
+            esp_task_wdt_reset();
+            if (++idle_retries >= kAcceptIdleRetries) {
+                idle_timeout = true;
+                break;
+            }
+        } else {
+            idle_retries = 0;
+        }
+    }
 
-    if (r == WS_SCP_INIT) {
+    const char *reason = "handshake-error";
+    if (idle_timeout) {
+        ESP_LOGW(TAG, "peer idle during the handshake; session closed");
+        reason = "handshake-timeout";
+    } else if (r == WS_SCP_INIT) {
         /* An `scp -t ...` exec request: wolfSSH auto-detected the SCP
-         * command; drive the receive session into the OTA sink. On success
-         * this does not return (the device reboots). */
+         * command; drive the receive session into the OTA sink. On a
+         * committed update the session closes cleanly first (the announcement
+         * reaches the client before the close) and the task restarts the
+         * device after the cleanup - the `reboot` command pattern (SPEC-007):
+         * restarting inside the session would kill the connection without a
+         * close and the scp client would hang. */
         reason = "scp";
         WOLFSSH_CHANNEL *channel = wolfSSH_ChannelNext(session.get(), nullptr);
         WolfsshChannel ch(session.get(), channel);
-        ota_scp_run(session.get(), ch);
-        reason = "scp-failed";
+        if (ota_scp_run(session.get(), ch)) {
+            /* Release the client through the SSH protocol before the
+             * restart: without the exit status the scp client waits for the
+             * connection to die, and the reboot kills the guest before the
+             * TCP close reaches it. Same pattern as the `reboot` command
+             * (SPEC-007): reply, close the channel, restart after the
+             * cleanup. */
+            wolfSSH_stream_exit(session.get(), 0);
+            service_until_close(session.get(), client_fd);
+            s_scp_reboot_pending = true;
+            reason = "scp-committed";
+        } else {
+            reason = "scp-failed";
+        }
     } else if (r == WS_SUCCESS) {
         WOLFSSH_CHANNEL *channel = wolfSSH_ChannelNext(session.get(), nullptr);
         WolfsshChannel ch(session.get(), channel);
 
         if (!sctx.exec_command.empty()) {
-            if (sctx.have_session_key) {
-                ssh_commands_set_session_fingerprint(sctx.session_fingerprint);
-            }
+            /* Always set: an unknown session key must not fall back to a
+             * stale fingerprint of a previous session for the lockout
+             * invariant (REQ-004-06). */
+            ssh_commands_set_session_fingerprint(
+                sctx.have_session_key ? std::string_view(sctx.session_fingerprint)
+                                      : std::string_view());
             const int status = ssh_commands_dispatch(sctx.exec_command, ch);
             wolfSSH_stream_exit(session.get(), static_cast<int>(status));
             reason = "exec";
@@ -444,10 +596,10 @@ void ssh_server_task(void *arg)
         ESP_LOGI(TAG, "session closed (%s), free heap: %u", reason,
                  static_cast<unsigned>(esp_get_free_heap_size()));
 
-        /* `reboot` (SPEC-007): the reply, the exit status and the channel
-         * close are on the wire and the session is released, so the restart
-         * cannot strand the client. */
-        if (ssh_commands_reboot_pending()) {
+        /* `reboot` (SPEC-007) and a committed scp update (SPEC-008): the
+         * reply, the exit status and the channel close are on the wire and
+         * the session is released, so the restart cannot strand the client. */
+        if (ssh_commands_reboot_pending() || s_scp_reboot_pending) {
             ESP_LOGI(TAG, "reboot requested; restarting");
             vTaskDelay(pdMS_TO_TICKS(100)); /* let UART0 drain */
             esp_restart();
@@ -457,14 +609,14 @@ void ssh_server_task(void *arg)
 
 } /* anonymous namespace */
 
-void ssh_server_start()
+esp_err_t ssh_server_start()
 {
     s_listen_fd = netif_create_listen_socket(config::kSshPort);
     if (s_listen_fd < 0) {
         ESP_LOGE(TAG, "listen socket on port %u failed: %d",
                  static_cast<unsigned>(config::kSshPort), errno);
-        /* Fatal (REQ-002-01 step 5): app_main logs and stops the boot. */
-        return;
+        /* Fatal (REQ-002-01 step 5): the caller aborts the boot. */
+        return ESP_FAIL;
     }
 
     if (xTaskCreateStatic(&ssh_server_task, "ssh_server",
@@ -474,5 +626,7 @@ void ssh_server_start()
         ESP_LOGE(TAG, "ssh_server task creation failed");
         close(s_listen_fd);
         s_listen_fd = -1;
+        return ESP_FAIL;
     }
+    return ESP_OK;
 }

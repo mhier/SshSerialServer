@@ -8,8 +8,10 @@
  * so `hostkey regen` takes effect from the next handshake. */
 #pragma once
 
+#include "esp_err.h"
+
 /* Create the static task and the listen socket (via
- * netif_create_listen_socket(CONFIG_APP_SSH_PORT)). Fatal on failure
- * (REQ-002-01 boot step 5). No other API: the module is a self-contained
- * task. */
-void ssh_server_start();
+ * netif_create_listen_socket(CONFIG_APP_SSH_PORT)). Returns the failure so
+ * app_main aborts the boot (REQ-002-01 boot step 5, fatal). No other API:
+ * the module is a self-contained task. */
+esp_err_t ssh_server_start();

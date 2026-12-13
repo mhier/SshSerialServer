@@ -27,6 +27,11 @@ enum class BridgeResult : std::uint8_t {
  * on failure (REQ-002-01). Gated by CONFIG_APP_RPI_HISTORY_ENABLE. */
 esp_err_t uart_reader_start();
 
+/* True when the console bridge can run: history disabled (degraded mode, the
+ * bridge owns RX) or the reader task is running. `console` is refused while
+ * this is false, so the session task never touches a missing history mutex. */
+bool uart_reader_ready();
+
 /* A console session attaches to the reader's forward path (REQ-008-08). */
 void bridge_attach();
 void bridge_detach();
