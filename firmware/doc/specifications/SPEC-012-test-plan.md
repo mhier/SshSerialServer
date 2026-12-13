@@ -4,7 +4,8 @@
 **Synopsis:** the two verification layers: Catch2 host unit tests for the
 pure cores and pytest QEMU smoke tests for the integrated firmware.
 **Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
-**Status:** Implemented (finalised 2026-12-12)
+**Status:** Not Started (revised 2026-12-13 for `REQ-011-10`; the
+2026-12-12 harness is implemented, the automatic test environment is not)
 
 ---
 
@@ -46,11 +47,43 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
   bootloader after a software reset. `QemuDevice.reboot()` therefore
   power-cycles the same flash image when the post-reset boot does not
   complete; the persisted state and the assertions are identical.
-- Prerequisites: ESP-IDF, the latest 5.x at implementation time (`SPEC-001-03`)
-  plus `python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`.
+- Prerequisites: the ESP-IDF checkout and the tools directory the build
+  resolves or installs itself (`SPEC-001-10`); QEMU is the `qemu-xtensa`
+  `on_request` tool of that installation and is added by the build when it is
+  missing. Neither has to be exported in the shell.
 - Emulated features used: CPU, UART, NOR flash (+MMU), eFuse, RNG, AES/SHA,
   timers, LEDC, OpenCores Ethernet. Never relied on: Wi-Fi, GPIO matrix,
   PCNT, RMT, I2C, I2S, SPI, USB (`REQ-012-01`).
+
+### Test environment and entry points
+
+- Entry points, all from the build directory: `make test` runs the host tests
+  and the QEMU suite, `make host-tests` and `make qemu-tests` run one of them
+  (`SPEC-001-10` step 9).
+- The interpreter is the managed one: `<build>/deps/pyvenv` with the pinned
+  `pytest==9.2.0` (`SPEC-001-10` step 8). `-DFW_PYTEST_EXECUTABLE=...` replaces
+  it, which is the escape hatch when no virtual environment can be created. A
+  `pytest` found on `PATH` is not used implicitly, so the version the suite ran
+  with is the version the build installed.
+- No pytest plugin is needed: the harness drives `idf.py` through
+  `subprocess` (`REQ-012-01`), so the plugin set of the virtual environment is
+  irrelevant.
+- CTest hands the suite the resolved values rather than the configuring shell:
+  `IDF_PATH`, `IDF_TOOLS_PATH`, `IDF_PYTHON_ENV_PATH`, `PATH` with the
+  exported toolchain and QEMU directories, and `LD_LIBRARY_PATH` with the
+  tools directory's local libslirp copy when it exists (`SPEC-001-10` step 9).
+  `make qemu-tests` therefore works in a shell without an ESP-IDF environment.
+- The harness contract is unchanged: it reads `IDF_PATH` and `IDF_TOOLS_PATH`
+  from the environment and sources `<idf>/export.sh` before every `idf.py` and
+  `esptool.py` call, and prepends the local libslirp copy itself. The tools
+  directory must therefore be a complete installation that `idf_tools.py
+  export` can describe - the property the build tests before it caches a
+  candidate (`SPEC-001-10` step 4), and the reason a bare `~/.espressif`
+  holding only the component cache is never handed to the suite.
+- Working directory and artefacts are as before: `firmware/` is the CTest
+  working directory, and the per-image builds and the ephemeral client key
+  stay in `test/qemu/build/` and `test/qemu/run/` (accepted exceptions,
+  `SPEC-001-10` step 12).
 
 ### Images and helpers
 

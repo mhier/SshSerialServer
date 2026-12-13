@@ -1,31 +1,40 @@
-# SPEC-001 — Build System, Configuration and Partitioning
+# SPEC-001 - Build System, Configuration and Partitioning
 
-**Implements:** `REQ-011-01` … `REQ-011-09`.
-**Status:** Implemented (finalised 2026-12-12; pinned versions, version
-override and tunable list updated per the 2026-12-12 decisions)
+**Implements:** `REQ-011-01` ... `REQ-011-10`.
+**Status:** Not Started (revised 2026-12-13 for `REQ-011-10`; the 2026-12-12
+design is implemented, the self-contained build directory is not)
 **Normative:** yes - the concrete build/configuration contents are fixed here.
 
 ---
 
-## SPEC-001-01 — `CMakeLists.txt` layout (REQ-011-01)
+## SPEC-001-01 - `CMakeLists.txt` layout (REQ-011-01)
 
-- `firmware/CMakeLists.txt` — project only: `cmake_minimum_required`,
+- `firmware/CMakeLists.txt` - project only, in this order:
+  `cmake_minimum_required`, `include(cmake/fw_bootstrap.cmake)` (resolves the
+  SDK and the toolchain and installs what is missing, `SPEC-001-10`), the
+  project-wide compile definitions, `EXTRA_COMPONENT_DIRS` pointing at `src/`,
+  a deliberately minimal `COMPONENTS` list,
   `include($ENV{IDF_PATH}/tools/cmake/project.cmake)`,
-  `EXTRA_COMPONENT_DIRS` pointing at `src/`, a deliberately minimal
-  `COMPONENTS` list, then `project(esp32serialconsole)`. It also enables CTest
-  and defines the build/test targets (`SPEC-001-10`). **No source lists,
-  no globs.**
-- `firmware/src/CMakeLists.txt` — the only place that enumerates project files
+  `project(esp32serialconsole)`, `include(cmake/fw_tests.cmake)` (CTest, the
+  test environment and the convenience targets, `SPEC-001-10`). **No source
+  lists, no globs.**
+- `firmware/cmake/fw_bootstrap.cmake` - the build bootstrap (`SPEC-001-10`):
+  host and generator check, ESP-IDF lookup or download, toolchain installation
+  and export, wolfSSH submodule fetch. It carries no project settings.
+- `firmware/cmake/fw_tests.cmake` - enables CTest, declares the two tests with
+  their environment and the `host-tests`, `qemu-tests` and `check` targets
+  (`SPEC-001-10`, `SPEC-012`). No project settings either.
+- `firmware/src/CMakeLists.txt` - the only place that enumerates project files
   and the place that sets the C++ flags:
   `file(GLOB_RECURSE app_srcs CONFIGURE_DEPENDS "*.cpp")` +
-  `idf_component_register(SRCS ${app_srcs} INCLUDE_DIRS "../header" PRIV_REQUIRES …)`
+  `idf_component_register(SRCS ${app_srcs} INCLUDE_DIRS "../header" PRIV_REQUIRES ...)`
   with the C++ language level raised here if the IDF default is lower than the
   required one (`NFR-000-13`).
-- `firmware/components/wolfssh/CMakeLists.txt` — ESP-IDF adapter that registers
+- `firmware/components/wolfssh/CMakeLists.txt` - ESP-IDF adapter that registers
   the wolfSSH submodule sources as the component `wolfssh` (`SPEC-001-03`); it
   contains no project sources and no project settings beyond the submodule
   source/include paths, excludes and `REQUIRES`/`PRIV_REQUIRES`.
-- `firmware/components/wolfssl/CMakeLists.txt` — the upstream wolfSSL
+- `firmware/components/wolfssl/CMakeLists.txt` - the upstream wolfSSL
   Espressif CMake integration, vendored unmodified with the library and not a
   place for project settings.
 - Implementations are `.cpp`, headers are `.hpp` (`SPEC-000`); only
@@ -43,14 +52,17 @@ The rule covers the firmware (IDF) build only; the standalone host-test build
 under `test/host/` (`SPEC-012`) has its own CMakeLists and is never part of
 the IDF build. A third-party library the IDF cannot use directly (wolfSSH,
 whose repository has no component build) needs its own registering component;
-that adapter is the only permitted extra CMakeLists in the IDF build.
+that adapter is the only permitted extra CMakeLists in the IDF build. The two
+`cmake/` modules are build machinery: no sources, no compile definitions, no
+tunables.
 
-## SPEC-001-02 — Layout (REQ-011-02)
+## SPEC-001-02 - Layout (REQ-011-02)
 
 ```
 firmware/
 ├── CMakeLists.txt, sdkconfig.defaults, sdkconfig.defaults.qemu
 ├── partitions.csv, README.md, .gitignore
+├── cmake/             (fw_bootstrap.cmake, fw_tests.cmake; SPEC-001-10)
 ├── components/
 │   ├── wolfssl/       (vendored wolfSSL 5.8.2 + include/user_settings.h)
 │   └── wolfssh/       (ESP-IDF adapter CMakeLists.txt for the submodule)
@@ -68,7 +80,7 @@ firmware/
 submodule directory holds only upstream files; the adapter component sits next
 to it in `components/` (`SPEC-001-03`).
 
-## SPEC-001-03 — Dependency declaration and naming (REQ-011-03)
+## SPEC-001-03 - Dependency declaration and naming (REQ-011-03)
 
 - Managed components are declared in `src/idf_component.yml`: only
   `joltwallet/littlefs`, pinned to `1.23.4` (2026-12-12). The
@@ -79,23 +91,28 @@ to it in `components/` (`SPEC-001-03`).
   allow the required wolfSSH configuration (`WOLFSSH_SCP`) and brings its own
   settings template, so it is not used.
 - wolfSSH 1.4.20 is a **git submodule** at `external/wolfssh`, pinned to tag
-  `v1.4.20-stable` in the repo root's `.gitmodules`. A fresh checkout runs
-  `git submodule update --init --recursive`. The submodule carries no
-  CMakeLists; `components/wolfssh/CMakeLists.txt` registers its sources as
-  component `wolfssh` (`REQUIRES lwip wolfssl`, `EXCLUDE_SRCS src/misc.c`). A
+  `v1.4.20-stable` in the repo root's `.gitmodules`. The configure step fetches
+  it when it is missing (`SPEC-001-10`); the submodule carries no CMakeLists,
+  `components/wolfssh/CMakeLists.txt` registers its sources as component
+  `wolfssh` (`REQUIRES lwip wolfssl`, `EXCLUDE_SRCS src/misc.c`). A still
   missing submodule is a fatal configure error with the fetch command in the
   message.
-- ESP-IDF: the **latest 5.x release** at implementation time
-  (`NFR-000-09`); the exact version is recorded in `dependencies.lock`.
+- ESP-IDF: pinned to `v5.5.6` (`NFR-000-09`, validated 2026-12-13) through
+  `FW_IDF_VERSION`, the tag that is downloaded when no installation is found; a
+  located installation is used as it is (`SPEC-001-10`) and its version is
+  reported at configure time.
 - Naming: manager-installed components are referenced as
   `namespace__name` (`joltwallet__littlefs`); a local component is referenced
   by its bare directory name (`wolfssl`, `wolfssh`). **One mechanism per
   dependency** - mixed vendored/managed/submodule copies of the same library
   are forbidden. `managed_components/` holds no wolfSSL/wolfSSH copy.
-- `idf.py reconfigure` after adding/updating managed components or the
-  submodule.
+- `managed_components/` (and its `dependencies.lock`) stays in the project
+  directory: IDF 5.5 derives both from the project directory and offers no
+  override (`SPEC-001-10`, accepted exception).
+- A re-configure (`cmake <source>` again) after adding or updating managed
+  components or the submodule.
 
-## SPEC-001-04 — Single wolfSSL configuration (REQ-011-04)
+## SPEC-001-04 - Single wolfSSL configuration (REQ-011-04)
 
 - Exactly **one** `user_settings.h` exists in the project, at
   `components/wolfssl/include/user_settings.h`; it is the only place that
@@ -108,7 +125,7 @@ to it in `components/` (`SPEC-001-03`).
 - The set of accepted user-auth key types (`REQ-004-03`) is bounded by the
   algorithm features enabled here.
 
-## SPEC-001-05 — Kconfig tunables (REQ-011-05)
+## SPEC-001-05 - Kconfig tunables (REQ-011-05)
 
 `src/Kconfig.projbuild` defines, with defaults:
 
@@ -142,7 +159,7 @@ to it in `components/` (`SPEC-001-03`).
 
 No magic number in the code may shadow a tunable listed here (`NFR-000-08`).
 
-## SPEC-001-06 — Partition table (REQ-011-06)
+## SPEC-001-06 - Partition table (REQ-011-06)
 
 ```
 # Name,   Type, SubType, Offset,   Size,     Flags
@@ -158,7 +175,7 @@ littlefs, data, spiffs,  0x2B0000, 0x150000,
 - The table is a checked-in `partitions.csv` referenced from
   `sdkconfig.defaults` via `CONFIG_PARTITION_TABLE_CUSTOM`.
 
-## SPEC-001-07 — sdkconfig defaults (REQ-011-07)
+## SPEC-001-07 - sdkconfig defaults (REQ-011-07)
 
 `sdkconfig.defaults` sets: 4 MB flash, custom partition table,
 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`,
@@ -167,14 +184,15 @@ disabled/not linked, LittleFS enabled, task watchdog enabled.
 
 `sdkconfig.defaults.qemu` (test builds only) sets:
 `CONFIG_APP_NET_BACKEND_QEMU_ETH=y`, `CONFIG_ETH_USE_OPENETH=y`,
-`CONFIG_APP_FAN_ENABLE=n`, and — only for the rollback test image —
+`CONFIG_APP_FAN_ENABLE=n`, and - only for the rollback test image -
 `CONFIG_APP_MARK_VALID_DISABLE=y`.
 
-## SPEC-001-08 — Build hygiene and reproducibility (REQ-011-08)
+## SPEC-001-08 - Build hygiene and reproducibility (REQ-011-08)
 
 - `.gitignore` covers `build/`, `sdkconfig`, `sdkconfig.old`,
   `managed_components/`, `test/qemu/**/build/`, `test/host/build/` and
-  `test/qemu/run/`.
+  `test/qemu/run/`. Everything the build installs lives under the build
+  directory (`SPEC-001-10`), so it is never committed by construction.
 - The resolved `dependencies.lock` **is committed**, so a clean checkout builds
   reproducibly with the pinned component versions; the wolfSSH submodule pin
   is committed in `.gitmodules` and the gitlink.
@@ -190,12 +208,14 @@ disabled/not linked, LittleFS enabled, task watchdog enabled.
   fail loudly if a source uses an allocating standard container in project code
   (`SPEC-000` acceptance check).
 
-## SPEC-001-09 — Build success criteria (REQ-011-09)
+## SPEC-001-09 - Build success criteria (REQ-011-09)
 
-- `idf.py set-target esp32 && idf.py build` succeeds with no warnings from
-  project sources, and `idf.py qemu monitor` reuses the same build.
-- `ctest` in the build directory passes both the host and the QEMU layers
-  (`SPEC-001-10`, `SPEC-012`).
+- `cmake <source>` in an empty directory followed by `make` succeeds with no
+  warnings from project sources, in a shell that has not sourced an ESP-IDF
+  environment and has no `IDF_PATH`, `IDF_TOOLS_PATH` or toolchain in `PATH`
+  (`SPEC-001-10`); re-configuring an existing directory needs no network.
+- `make test` (equivalently `ctest` in the build directory) passes both the host
+  and the QEMU layers (`SPEC-001-10`, `SPEC-012`).
 - App size < the OTA slot (1,310,720 B budget / 1,376,256 B slot, `NFR-000-06`);
   the size is reported by the tests.
 - The build uses the required C++ standard with exceptions/RTTI off, and the
@@ -204,20 +224,284 @@ disabled/not linked, LittleFS enabled, task watchdog enabled.
 - The build fails loudly (not silently) if the bootstrap key is empty or if a
   configuration contradiction is detected (e.g. WiFi backend without an SSID).
 
-## SPEC-001-10 — Build and test automation (REQ-011-01, REQ-012-01)
+## SPEC-001-10 - Self-contained build directory (REQ-011-10)
 
-One CMake build directory drives everything; there is no wrapper `Makefile`.
+The build directory is the only place where dependencies live. `cmake <source>`
+in an empty directory obtains everything it needs and records the result in the
+CMake cache; `make`, `make test`, `make flash` and `make monitor` then work from
+any environment, including one that has never sourced an ESP-IDF environment and
+has neither `IDF_PATH`, `IDF_TOOLS_PATH` nor the toolchain in `PATH`. `idf.py`
+and `export.sh` are no longer entry points; the QEMU harness still sources
+`export.sh` internally (`SPEC-012`). Verified on the reference host (Linux
+x86_64, CMake 3.28.3, GNU make 4.3, Python 3.12, ESP-IDF 5.5.6, xtensa-esp-elf
+14.2.0) on 2026-12-13: an empty environment (`env -i PATH=/usr/bin:/bin`)
+configured, built and ran the host tests.
 
-- `cmake --build <dir>` builds the firmware (native IDF targets);
-  `--target flash|monitor|size` work unchanged.
-- `ctest --test-dir <dir> --output-on-failure` runs two tests:
-  - `host-tests` - the standalone `test/host` project, configured and built
-    on demand with `ctest --build-and-test` (system g++, no ESP-IDF);
-  - `qemu-tests` - the pytest harness in `test/qemu/`, which builds its own
-    images and starts QEMU itself.
-- The custom targets `host-tests`, `qemu-tests` and `check` (both tests) wrap
-  the matching `ctest` invocations for interactive use.
-- The cache variable `FW_PYTEST_EXECUTABLE` (file path) selects the pytest of
-  a virtual environment; when empty, `pytest` from `PATH` or the IDF Python
-  interpreter is used. `IDF_PATH` and `IDF_TOOLS_PATH` from the configuring
-  environment are passed to the QEMU test.
+### Entry points
+
+```sh
+cmake -B build .            # once per build directory; needs network only if
+                            # something has to be fetched (step 3, step 4)
+cmake --build build         # or: cd build && make
+cd build && make test       # host unit tests + QEMU smoke tests
+cd build && make flash      # program the board
+cd build && make monitor    # UART0
+```
+
+`make help` lists the IDF targets plus the project targets `host-tests`,
+`qemu-tests` and `size`.
+
+### Generated layout and cache variables
+
+```
+<build>/
+    deps/
+        esp-idf/    ESP-IDF checkout, created only when none was found
+        tools/      IDF_TOOLS_PATH: toolchain, QEMU, IDF Python environment
+        pyvenv/     Python virtual environment with pytest
+    GNUmakefile     PATH shim for the build-time environment (step 6)
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `FW_DEPS_DIR` | `<build>/deps` | root of everything the build installs |
+| `FW_IDF_PATH` | empty | ESP-IDF checkout; empty: probe, then download |
+| `FW_IDF_TOOLS_PATH` | empty | tools directory; empty: probe, then install |
+| `FW_IDF_VERSION` | `v5.5.6` | tag downloaded when no installation is found |
+| `FW_PYTEST_VENV` | `<deps>/pyvenv` | managed pytest environment |
+| `FW_PYTEST_EXECUTABLE` | `<deps>/pyvenv/bin/pytest` | pytest to run instead |
+
+Every lookup result is written back into the cache, so later configures repeat
+neither the probe order nor any download; `cmake -U 'FW_*'` or a fresh build
+directory restarts the resolution.
+
+### Step 1 - Host and generator
+
+`CMAKE_HOST_SYSTEM_NAME` must be `Linux` or `Darwin`, and the generator must be
+`Unix Makefiles`; both checks stop configure with the detected value and the
+remedy (step 6 gives the reason for the generator).
+
+### Step 2 - Host Python
+
+`find_program(FW_PYTHON3 NAMES python3 python)`; a missing interpreter is fatal
+(`FW: no python3 found in PATH ...`). Python version requirements are enforced
+by the IDF scripts, which report their own message.
+
+### Step 3 - ESP-IDF lookup order
+
+The first usable candidate wins:
+
+1. `FW_IDF_PATH` from the cache, when not empty;
+1. `$ENV{IDF_PATH}`;
+1. `<FW_DEPS_DIR>/esp-idf` (an earlier download of this build directory);
+1. `$ENV{HOME}/software/sources/esp-idf` (convention of the reference host);
+1. `$ENV{HOME}/esp/esp-idf`, `$ENV{HOME}/esp-idf`, `/opt/esp-idf` (Espressif's
+   documented installation locations).
+
+Usable means that `tools/idf.py`, `tools/cmake/project.cmake` and
+`components/esp_system/CMakeLists.txt` exist; the version is
+`git -C <candidate> describe --tags` (a source tarball may carry `version.txt`
+instead) and is reported: `-- FW: using ESP-IDF v5.5.6 at <path>`.
+
+When no candidate is usable, `<FW_DEPS_DIR>/esp-idf` is removed if it exists but
+is incomplete, and the pinned release is downloaded:
+
+```sh
+git clone --branch v5.5.6 --depth 1 --recurse-submodules --shallow-submodules \
+    https://github.com/espressif/esp-idf.git <deps>/esp-idf
+```
+
+A failed clone is fatal and names the command, the URL, the tag and the fact
+that the first configure needs network access.
+
+### Step 4 - Tools directory lookup order
+
+1. `FW_IDF_TOOLS_PATH` from the cache, when not empty;
+1. `$ENV{IDF_TOOLS_PATH}`;
+1. `<FW_DEPS_DIR>/tools` (an earlier install of this build directory);
+1. `$ENV{HOME}/.espressif` (Espressif's default);
+1. `$ENV{HOME}/software/tools/espressif` (convention of the reference host).
+
+Usability is tested, not assumed: running `idf_tools.py export --format
+key-value` from the candidate's ESP-IDF with `IDF_TOOLS_PATH` set to the
+candidate must exit 0 and must report an `IDF_PYTHON_ENV_PATH` whose
+`bin/python` exists. A `~/.espressif` that only holds the component cache
+therefore fails the test (exit status 1) and the next candidate is tried, so an
+existing complete installation in one of the listed locations is reused instead
+of downloading 1-2 GB again.
+
+When no candidate is usable, everything is installed into `<deps>/tools`:
+
+```sh
+IDF_TOOLS_PATH=<deps>/tools <python3> <idf>/tools/idf_tools.py --non-interactive \
+    install --targets=esp32
+IDF_TOOLS_PATH=<deps>/tools <python3> <idf>/tools/idf_tools.py --non-interactive \
+    install qemu-xtensa
+IDF_TOOLS_PATH=<deps>/tools <python3> <idf>/tools/idf_tools.py --non-interactive \
+    install-python-env --features=+core
+```
+
+`--targets=esp32` is what `install.sh esp32` does (the esp32 toolchain only),
+`qemu-xtensa` is an `on_request` tool that plain `install` does not cover
+(`SPEC-012`), and `install-python-env` creates the IDF Python environment; its
+directory name (`python_env/idf5.5_py3.12_env`) is derived by that script from
+the checkout, never by the bootstrap. QEMU is also installed into a reused tools
+directory when `<qemu bin>/qemu-system-xtensa` is missing from the exported
+`PATH`, because `make test` needs it; that is the only write into a located
+installation.
+
+### Step 5 - Exported environment
+
+One call `<python3> <idf>/tools/idf_tools.py export --format key-value` with
+`IDF_TOOLS_PATH` set, parsed line by line:
+
+- `PATH`: the value ends in `:$PATH`; that literal element is dropped and the
+  remaining directories (toolchain, QEMU, IDF Python environment, `<idf>/tools`)
+  are prepended to `$ENV{PATH}`;
+- `IDF_DEACTIVATE_FILE_PATH` is ignored (temporary file used by `export.sh`);
+- every other key is exported with `set(ENV{<key>} <value>)`: in particular
+  `IDF_PYTHON_ENV_PATH`, `ESP_ROM_ELF_DIR`, `OPENOCD_SCRIPTS`,
+  `ESP_IDF_VERSION`.
+
+`set(ENV{IDF_PATH} <idf>)` and `set(ENV{IDF_TOOLS_PATH} <tools>)` follow, then
+`set(PYTHON "<IDF_PYTHON_ENV_PATH>/bin/python" CACHE FILEPATH "" FORCE)` and a
+`find_program(... xtensa-esp32-elf-gcc)` that fails when the export silently
+lacks the toolchain.
+
+`PYTHON` is essential: IDF uses it for Kconfig, the component manager, esptool
+and `idf_monitor`; left to its default it is a bare `python` from `PATH`, and the
+build stops with `/bin/sh: 1: python: not found`. The compiler is not set here:
+IDF's toolchain file resolves `xtensa-esp32-elf-gcc` through the exported
+`PATH`, and CMake stores the absolute path in
+`CMakeFiles/<cmake-version>/CMakeCCompiler.cmake`, so compiling and linking never
+need the environment again.
+
+### Step 6 - Build-time environment
+
+One build step is a nested CMake configure that runs at build time:
+`<idf>/components/bootloader/project_include.cmake` configures the bootloader
+subproject through `ExternalProject_Add` with only `-DSDKCONFIG`, `-DIDF_PATH`,
+`-DIDF_TARGET` and `-DPYTHON`, so that child resolves `xtensa-esp32-elf-gcc`
+from `PATH`. Without the toolchain in `PATH` the build stops with an error
+saying that the C compiler `xtensa-esp32-elf-gcc` is not a full path and was not
+found in `PATH`. A cache variable cannot help (the IDF toolchain file sets the
+compiler name unconditionally) and the arguments of that sub-configure belong to
+IDF, so the bootstrap writes `<build>/GNUmakefile`:
+
+```make
+# generated by fw_bootstrap (SPEC-001-10), do not edit
+export PATH := <exported directories>:$(PATH)
+include Makefile
+```
+
+GNU make prefers `GNUmakefile` over `Makefile`, so every recipe - the nested
+bootloader configure and the recursive sub-makes included - sees the toolchain,
+while the `Makefile` CMake generates is included unchanged, keeping all IDF
+targets and the default goal (`all`). The file is rewritten only when its
+content changes. This is why `Unix Makefiles` is required: Ninja has no
+equivalent hook and is not the build tool of this workflow. `make -f Makefile`
+bypasses the shim and then needs the toolchain in `PATH`.
+
+Serial port: `flash` and `monitor` run `run_serial_tool.cmake`, which reads
+`ESPPORT` and `ESPBAUD` from the environment at build time. GNU make exports
+variables given on its command line to the recipes, so
+`make flash ESPPORT=/dev/ttyUSB0` (and `ESPBAUD=921600`) selects the port;
+without `ESPPORT` esptool's own detection applies. `make monitor` decodes
+backtraces only when `xtensa-esp32-elf-addr2line` is in `PATH` and prints `??`
+otherwise, but always shows UART0.
+
+### Step 7 - wolfSSH submodule
+
+Before `project()`: when `<source>/external/wolfssh/wolfssh/ssh.h` is missing,
+`git -C <source> submodule update --init --recursive` runs; a failure is fatal
+with that command in the message. The submodule is the one download that goes
+into the source tree, because git materialises submodules only at their recorded
+path. `components/wolfssh/CMakeLists.txt` keeps its own check
+(`SPEC-001-03`) as the second line of defence.
+
+### Step 8 - Python test environment
+
+Unless `FW_PYTEST_EXECUTABLE` is set explicitly, `<FW_PYTEST_VENV>` is created
+once, at configure time:
+
+```sh
+<python3> -m venv <deps>/pyvenv
+<deps>/pyvenv/bin/pip install --disable-pip-version-check pytest==9.2.0
+```
+
+`pytest` is pinned (9.2.0, the version validated on 2026-12-13); the harness
+needs no plugin (`SPEC-012`). Reuse test: `<venv>/bin/pytest --version` succeeds.
+A failure (no network, `python3-venv` not installed) is fatal with the failing
+command and three remedies: install `python3 -m venv` support, provide network,
+or pass `-DFW_PYTEST_EXECUTABLE=<existing pytest>`, which skips the venv
+entirely.
+
+### Step 9 - Tests and their environment
+
+`firmware/cmake/fw_tests.cmake` keeps the present `host-tests` and `qemu-tests`
+definitions, their timeouts, working directories and the convenience targets,
+with two changes:
+
+- `qemu-tests` runs `<FW_PYTEST_EXECUTABLE> <source>/test/qemu -v`;
+- its environment is built from the resolved values instead of the configuring
+  shell: `IDF_PATH=<idf>`, `IDF_TOOLS_PATH=<tools>`,
+  `IDF_PYTHON_ENV_PATH=<env python env>`, `PATH=<exported directories>:<PATH>`
+  and, when `<tools>/qemu-libs/usr/lib/x86_64-linux-gnu` exists,
+  `LD_LIBRARY_PATH=<that directory>:<LD_LIBRARY_PATH>` (Espressif's QEMU links
+  against the system libslirp, `SPEC-012`).
+
+`include(CTest)` provides the `test` target, so `make test` runs both tests;
+`host-tests` needs no environment.
+
+### Step 10 - Idempotence and repair
+
+Every artefact is tested by its content before it is used (a checkout by
+`tools/idf.py`, a tools directory by a successful `export` plus the IDF Python
+environment, a virtual environment by `pytest --version`), and every resolution
+is cached. A re-configure - including the automatic one `make` triggers -
+therefore completes in seconds without network access. A half-finished state is
+detected and repaired with a status message: an unusable `<deps>/esp-idf` is
+removed and cloned again, and a tools directory that lacks QEMU or the IDF
+Python environment is completed in place. Nothing else is ever deleted.
+
+### Step 11 - Failure messages
+
+| Situation | Configure or build stops with |
+|---|---|
+| other host | `FW: this build supports Linux and macOS only (host: <name>)` |
+| other generator | the required generator, and the `cmake -G "Unix Makefiles"` retry in an empty build directory |
+| no `python3` | `FW: no python3 found in PATH; install Python 3 and re-run cmake` |
+| clone failed | the `git clone` command, the URL, the tag, and that the first configure needs network access |
+| install failed | the failing `idf_tools.py` command line, plus `delete <deps> and re-run cmake to start over` |
+| export failed, no compiler | the tools directory that was tried and the `idf_tools.py install` command for it |
+| venv or pip failed | the failing command and the three remedies of step 8 |
+| submodule failed | `git -C <source> submodule update --init --recursive` |
+
+### Step 12 - Accepted exceptions
+
+- `firmware/managed_components/` (the managed components, `SPEC-001-03`) stays
+  in the project directory: IDF 5.5's component manager derives it as
+  `<project>/managed_components`, and the CMake glue passes only
+  `--project_dir` and `--lock_path`, so the path cannot be redirected. A symlink
+  into the build directory was rejected: it would couple two build directories
+  and dangle once the build directory is deleted. The component manager's
+  download cache follows `IDF_TOOLS_PATH` and therefore does live under the
+  build directory when the tools are installed there.
+- `firmware/sdkconfig` is IDF's generated configuration and stays where IDF
+  expects it (project directory, gitignored); it is generated output, not an
+  installed dependency. Test images override it per build (`SPEC-012`).
+- `firmware/external/wolfssh/` (step 7).
+- `firmware/test/qemu/build/` and `firmware/test/qemu/run/` are build artefacts
+  and keys of the test harness (`SPEC-012`), not installed dependencies.
+
+### Step 13 - Acceptance
+
+- `cmake <source>` in an empty directory, in a shell without an ESP-IDF
+  environment, configures and reports the resolved SDK, tools directory,
+  compiler and pytest;
+- `make` builds, also after `rm -rf <build>/bootloader`, and touching a project
+  file re-configures without network;
+- `make test` runs the host tests and the QEMU suite with the managed pytest;
+- `make flash ESPPORT=<port>` programs the board and `make monitor` shows UART0;
+- a second, empty build directory configures offline from the located
+  installation.
