@@ -42,8 +42,8 @@ Outstanding: operation on the real board (hardware bring-up).
   the `venv` module.
 - Network access for the first configure of a build directory: it fetches
   whatever is missing (see *Where the dependencies live*).
-- No ESP-IDF environment: `IDF_PATH`, `IDF_TOOLS_PATH` and `export.sh` are not
-  needed and are not used.
+- No ESP-IDF environment is needed: `export.sh` does not have to be sourced.
+  A set `IDF_PATH`/`IDF_TOOLS_PATH` is only the first lookup candidate.
 
 The generator must be `Unix Makefiles`; the build-time environment is provided
 by the build directory itself.
