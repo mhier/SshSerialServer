@@ -37,6 +37,18 @@ SSH_USER = "console"
 BOOT_TIMEOUT_S = 60
 COMMAND_TIMEOUT_S = 60
 
+# Espressif's QEMU esp32 machine does not fully reset the emulated
+# interrupt/timer state across a software reset, so the boot after
+# esp_restart() can crash in ESP-IDF startup (Guru Meditation) before
+# app_main; every further software-reset boot then crashes as well, until
+# the board is power-cycled (a fresh QEMU process).
+CRASH_RE = re.compile(r"Guru Meditation Error")
+
+
+class QemuCrash(Exception):
+    """The emulated board panicked (Guru Meditation) where a healthy boot
+    was expected."""
+
 
 def _free_port() -> int:
     """A host port that is free right now (QEMU user-mode forwarding)."""
@@ -102,7 +114,20 @@ def _build_image(name: str, seed_key_line: str, version_override: str = "",
     fragment = RUN_DIR / f"sdkconfig.{name}.fragment"
     lines = ["CONFIG_APP_QEMU_TEST=y", f'CONFIG_APP_SSH_ROOT_KEY="{seed_key_line}"']
     lines += extra_configs or []
-    fragment.write_text("\n".join(lines) + "\n")
+    content = "\n".join(lines) + "\n"
+    fragment.write_text(content)
+
+    # kconfgen loads the defaults files but lets an existing sdkconfig win
+    # over them, so an incremental build silently ignores a changed
+    # fragment. When the fragment differs from the previous run, drop the
+    # sdkconfig: it is regenerated from the defaults and the build
+    # recompiles the parts the configuration affects.
+    marker = build / "sdkconfig.fragment"
+    if not marker.exists() or marker.read_text() != content:
+        sdkconfig = build / "sdkconfig"
+        if sdkconfig.exists():
+            sdkconfig.unlink()
+        marker.write_text(content)
 
     defaults = ";".join([
         str(FIRMWARE_DIR / "sdkconfig.defaults"),
@@ -145,6 +170,14 @@ def images(client_key: Path, seed_key_line: str) -> dict[str, Path]:
 
     return {
         "v1": build("v1"),
+        # Rollback off for the base flash of the fixture-based tests: the
+        # QEMU soft-reset crash can make the post-update boot crash before
+        # it marks itself valid, and a rollback-enabled bootloader then
+        # correctly rolls back to the old slot - a false rollback that would
+        # break the update assertions. The rollback state machine itself is
+        # covered by test_rollback (v1/v2r images).
+        "v1norollback": build("v1norollback",
+                              extra_configs=["CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n"]),
         "v2": build("v2", version_override="v2-test"),
         "v2r": build("v2r", extra_configs=["CONFIG_APP_MARK_VALID_DISABLE=y"]),
         "nohist": build("nohist", extra_configs=["CONFIG_APP_RPI_HISTORY_ENABLE=n"]),
@@ -178,10 +211,11 @@ def make_flash_image(images: dict, name: str, out: Path) -> Path:
 
 @pytest.fixture(scope="session")
 def flash_base(images: dict) -> Path:
-    """The base v1 flash image (copied per test unless persistence is
-    checked)."""
+    """The base flash image for the fixture-based tests: the rollback-off
+    variant (see the images fixture); copied per test unless persistence is
+    checked."""
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    return make_flash_image(images, "v1", RUN_DIR / "flash-v1-base.bin")
+    return make_flash_image(images, "v1norollback", RUN_DIR / "flash-v1-base.bin")
 
 
 # --- QEMU device -------------------------------------------------------------
@@ -250,8 +284,13 @@ class QemuDevice:
             self._eof = True
             self._cond.notify_all()
 
-    def wait_for(self, pattern: str, timeout: float = BOOT_TIMEOUT_S) -> str:
-        """Wait for the next (not yet consumed) line matching pattern."""
+    def wait_for(self, pattern: str, timeout: float = BOOT_TIMEOUT_S,
+                 watch_crash: bool = False) -> str:
+        """Wait for the next (not yet consumed) line matching pattern.
+
+        With watch_crash set, a Guru Meditation panic raises QemuCrash
+        instead of being scanned past: the crash loops until the board is
+        power-cycled, so waiting out the timeout only wastes time."""
         rx = re.compile(pattern)
         deadline = time.time() + timeout
         with self._cond:
@@ -261,6 +300,10 @@ class QemuDevice:
                     self._cursor += 1
                     if rx.search(line):
                         return line
+                    if watch_crash and CRASH_RE.search(line):
+                        raise QemuCrash(
+                            f"QEMU {self.name} panicked while waiting for "
+                            f"{pattern!r}: {line.strip()}")
                 if self._eof:
                     pytest.fail(
                         f"QEMU {self.name} exited while waiting for {pattern!r}")
@@ -306,12 +349,21 @@ class QemuDevice:
 
         Espressif's QEMU esp32 machine intermittently stalls the second-stage
         bootloader after a software reset (the partition table is printed,
-        then nothing). The fallback power cycle shows the same persisted
-        state, which is what the tests assert."""
+        then nothing), and the boot after a software reset can crash in
+        ESP-IDF startup (Guru Meditation, CRASH_RE). Both cases fall back to
+        a power cycle immediately; it shows the same persisted state, which
+        is what the tests assert.
+
+        The device's own reboot marker is waited for first: an earlier boot
+        may have left an unconsumed "boot complete" line in the buffer, and
+        matching that stale line would return before this reboot happened.
+        The marker can only be printed after the command was dispatched."""
         try:
             ssh_run(client_key, self.port, "reboot", timeout=30)
-            self.wait_for(r"boot complete", timeout=60)
-        except (subprocess.TimeoutExpired, pytest.fail.Exception):
+            self.wait_for(r"reboot requested; restarting", timeout=60,
+                          watch_crash=True)
+            self.wait_for(r"boot complete", timeout=60, watch_crash=True)
+        except (subprocess.TimeoutExpired, pytest.fail.Exception, QemuCrash):
             self.power_cycle()
 
     def _stop_process(self) -> None:
@@ -348,12 +400,12 @@ def wait_after_restart(device: QemuDevice, pattern: str,
                        timeout: float = 120) -> None:
     """Wait for a line expected after a firmware-initiated restart.
 
-    Falls back to a power cycle when the emulated boot stalls (see
-    QemuDevice.reboot); the tests assert on the log, which keeps both boots.
-    """
+    Falls back to a power cycle when the emulated boot stalls or crashes
+    (see QemuDevice.reboot); the tests assert on the log, which keeps both
+    boots."""
     try:
-        device.wait_for(pattern, timeout=timeout)
-    except pytest.fail.Exception:
+        device.wait_for(pattern, timeout=timeout, watch_crash=True)
+    except (pytest.fail.Exception, QemuCrash):
         device.power_cycle()
 
 
