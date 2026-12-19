@@ -43,26 +43,126 @@ bool s_ready = false;
 bool s_got_ip = false;
 std::uint32_t s_backoff_ms = 1000;
 esp_timer_handle_t s_reconnect_timer = nullptr;
+esp_timer_handle_t s_status_timer = nullptr;
+esp_timer_handle_t s_scan_timer = nullptr;
+bool s_status_running = false;
+
+/* Diagnostic helpers: name the common disconnect causes, and report what the
+ * radio sees while no IP has been acquired. */
+const char *wifi_disconnect_reason_str(std::uint16_t reason)
+{
+    switch (reason) {
+    case WIFI_REASON_AUTH_EXPIRE: return "auth expired";
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: return "4-way handshake timeout";
+    case WIFI_REASON_MIC_FAILURE: return "MIC failure";
+    case WIFI_REASON_BEACON_TIMEOUT: return "beacon timeout";
+    case WIFI_REASON_NO_AP_FOUND: return "no AP found";
+    case WIFI_REASON_AUTH_FAIL: return "authentication failed";
+    case WIFI_REASON_ASSOC_FAIL: return "association failed";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "handshake timeout";
+    case WIFI_REASON_CONNECTION_FAIL: return "connection failed";
+    default: return "other";
+    }
+}
 
 void wifi_reconnect_timer_cb(void *)
 {
+    ESP_LOGI(TAG, "wifi: connection attempt to '%s'", CONFIG_APP_WIFI_SSID);
     if (esp_wifi_connect() != ESP_OK) {
         ESP_LOGW(TAG, "wifi reconnect attempt failed");
     }
 }
 
+void wifi_status_timer_cb(void *)
+{
+    if (s_got_ip) {
+        esp_timer_stop(s_status_timer);
+        s_status_running = false;
+        return;
+    }
+    wifi_ap_record_t ap = {};
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        char ssid[33] = {};
+        std::strncpy(ssid, reinterpret_cast<const char *>(ap.ssid), sizeof(ssid) - 1);
+        ESP_LOGI(TAG, "wifi: associated with '%s' (ch %u, rssi %d), waiting for IP", ssid,
+                 static_cast<unsigned>(ap.primary), static_cast<int>(ap.rssi));
+    } else {
+        ESP_LOGI(TAG, "wifi: not associated; no connection to '%s'", CONFIG_APP_WIFI_SSID);
+    }
+}
+
+/* Diagnostic: one delayed scan after the first join attempt, so the log shows
+ * what the radio can actually see without racing that attempt; skipped once an
+ * IP is held. Static list buffer (SPEC-000: no heap); at most kScanListMax APs
+ * are logged. */
+constexpr std::uint16_t kScanListMax = 16;
+
+void wifi_scan_timer_cb(void *)
+{
+    if (s_got_ip) {
+        return;
+    }
+    wifi_scan_config_t scan_cfg = {};
+    if (esp_wifi_scan_start(&scan_cfg, true) != ESP_OK) {
+        ESP_LOGW(TAG, "scan: start failed");
+        return;
+    }
+    std::uint16_t ap_num = 0;
+    esp_wifi_scan_get_ap_num(&ap_num);
+    ESP_LOGI(TAG, "scan: %u AP(s) visible", static_cast<unsigned>(ap_num));
+    if (ap_num == 0) {
+        return;
+    }
+    static wifi_ap_record_t list[kScanListMax];
+    std::uint16_t count = (ap_num > kScanListMax) ? kScanListMax : ap_num;
+    if (esp_wifi_scan_get_ap_records(&count, list) != ESP_OK) {
+        ESP_LOGW(TAG, "scan: record fetch failed");
+        return;
+    }
+    bool target_seen = false;
+    for (std::uint16_t i = 0; i < count; ++i) {
+        char ssid[33] = {};
+        std::strncpy(ssid, reinterpret_cast<const char *>(list[i].ssid), sizeof(ssid) - 1);
+        ESP_LOGI(TAG, "scan: '%s' ch %u rssi %d", ssid,
+                 static_cast<unsigned>(list[i].primary), static_cast<int>(list[i].rssi));
+        if (std::strcmp(ssid, CONFIG_APP_WIFI_SSID) == 0) {
+            target_seen = true;
+        }
+    }
+    ESP_LOGI(TAG, "scan: target '%s' %s", CONFIG_APP_WIFI_SSID,
+             target_seen ? "found" : "NOT found");
+}
+
 extern "C" void wifi_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
                                    void *data)
 {
-    if (base != WIFI_EVENT || event_id != WIFI_EVENT_STA_DISCONNECTED) {
+    if (base != WIFI_EVENT) {
+        return;
+    }
+    if (event_id == WIFI_EVENT_STA_START) {
+        /* The driver does not join by itself after esp_wifi_start(); the first
+         * join must be started here (the canonical station pattern). */
+        ESP_LOGI(TAG, "wifi: station started; connecting to '%s'", CONFIG_APP_WIFI_SSID);
+        if (esp_wifi_connect() != ESP_OK) {
+            ESP_LOGW(TAG, "wifi: initial connect call failed");
+        }
+        return;
+    }
+    if (event_id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
     s_got_ip = false;
-    ESP_LOGW(TAG, "wifi disconnected; reconnecting in %u ms",
+    const auto *ev = static_cast<const wifi_event_sta_disconnected_t *>(data);
+    ESP_LOGW(TAG, "wifi disconnected (reason %u: %s); reconnecting in %u ms",
+             static_cast<unsigned>(ev->reason), wifi_disconnect_reason_str(ev->reason),
              static_cast<unsigned>(s_backoff_ms));
     if (s_reconnect_timer != nullptr) {
         esp_timer_start_once(s_reconnect_timer,
                              static_cast<std::uint64_t>(s_backoff_ms) * 1000u);
+    }
+    if (s_status_timer != nullptr && !s_status_running) {
+        esp_timer_start_periodic(s_status_timer, 15000000);
+        s_status_running = true;
     }
     s_backoff_ms *= 2;
     if (s_backoff_ms > 30000) {
@@ -78,6 +178,10 @@ extern "C" void wifi_ip_event_handler(void *arg, esp_event_base_t base, int32_t 
     }
     s_got_ip = true;
     s_backoff_ms = 1000;
+    if (s_status_running && s_status_timer != nullptr) {
+        esp_timer_stop(s_status_timer);
+        s_status_running = false;
+    }
     const auto *ev = static_cast<const ip_event_got_ip_t *>(data);
     char ip[16];
     esp_ip4addr_ntoa(&ev->ip_info.ip, ip, sizeof(ip));
@@ -101,6 +205,14 @@ esp_err_t backend_init()
     wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_cfg));
 
+    /* Set the regulatory domain explicitly: the IDF default ("01", world
+     * safe) allows only channels 1-11, so an AP on 12/13 is never scanned
+     * and the STA stays silent. DE allows 1-13; with 802.11d disabled the
+     * domain stays fixed regardless of what an AP announces. */
+    ESP_ERROR_CHECK(esp_wifi_set_country_code("DE", false));
+
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_START,
+                                               &wifi_event_handler, nullptr));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
                                                &wifi_event_handler, nullptr));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
@@ -113,6 +225,24 @@ esp_err_t backend_init()
     if (timer_err != ESP_OK) {
         ESP_LOGE(TAG, "reconnect timer create failed: %s", esp_err_to_name(timer_err));
         s_reconnect_timer = nullptr;
+    }
+
+    esp_timer_create_args_t status_args{};
+    status_args.callback = &wifi_status_timer_cb;
+    status_args.name = "wifi_stat";
+    const esp_err_t status_err = esp_timer_create(&status_args, &s_status_timer);
+    if (status_err != ESP_OK) {
+        ESP_LOGE(TAG, "status timer create failed: %s", esp_err_to_name(status_err));
+        s_status_timer = nullptr;
+    }
+
+    esp_timer_create_args_t scan_args{};
+    scan_args.callback = &wifi_scan_timer_cb;
+    scan_args.name = "wifi_scan";
+    const esp_err_t scan_err = esp_timer_create(&scan_args, &s_scan_timer);
+    if (scan_err != ESP_OK) {
+        ESP_LOGE(TAG, "scan timer create failed: %s", esp_err_to_name(scan_err));
+        s_scan_timer = nullptr;
     }
 
     wifi_config_t wifi_config = {};
@@ -130,7 +260,16 @@ esp_err_t backend_init()
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     /* Modem power save off: it adds latency and jitter to SSH sessions. */
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    ESP_LOGI(TAG, "wifi: joining '%s' (WPA2-PSK minimum)", CONFIG_APP_WIFI_SSID);
     ESP_ERROR_CHECK(esp_wifi_start());
+
+    if (s_status_timer != nullptr) {
+        esp_timer_start_periodic(s_status_timer, 15000000);
+        s_status_running = true;
+    }
+    if (s_scan_timer != nullptr) {
+        esp_timer_start_once(s_scan_timer, 6000000);
+    }
 
     s_ready = true;
     return ESP_OK;

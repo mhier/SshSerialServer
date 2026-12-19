@@ -34,7 +34,8 @@ def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
     feed(client_key, qemu.port, payload)
 
     # console: the fed bytes arrive (replay), then the session stays open
-    # until the escape. Send Ctrl-] on the channel's stdin.
+    # until the escape. Send a normal byte first: channel input must not end
+    # the session (the data event is not a connection error).
     proc = subprocess.Popen(
         ["ssh", *ssh_args(client_key, qemu.port),
          f"console@127.0.0.1", "console"],
@@ -42,6 +43,10 @@ def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
     )
     import time
     time.sleep(3)  # let the replay arrive
+    proc.stdin.write(b"hello to the pi\r\n")
+    proc.stdin.flush()
+    time.sleep(0.5)
+    assert proc.poll() is None, "console session ended on normal channel input"
     proc.stdin.write(b"\x1d")  # Ctrl-]
     proc.stdin.flush()
     try:
@@ -52,6 +57,7 @@ def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
         raise AssertionError("console session did not end on Ctrl-]")
     assert proc.returncode == 0, err.decode(errors="replace")
     assert payload in out, "bridged bytes are not byte-exact"
+    qemu.wait_for(r"bridge closed \(escape\)", timeout=30)
 
 
 def test_history_replay(qemu, client_key):  # noqa: ARG001

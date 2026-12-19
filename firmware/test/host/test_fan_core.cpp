@@ -127,6 +127,30 @@ TEST_CASE("fan: soft-start ramp is monotonic from 0 to the operating point",
     REQUIRE_FALSE(s.ramp_active);
 }
 
+TEST_CASE("fan: boot starts the drive with a soft-start ramp",
+          "[REQ-009-04][REQ-009-06]")
+{
+    const auto cfg = test_config();
+    /* State left over from a previous off state must not carry over into
+     * the boot start. */
+    fan_core::State s;
+    s.state = fan_core::DriveState::Off;
+    s.applied_duty_pct = 40;
+    s.integrator = 20.0f;
+
+    fan_core::boot_start(s);
+    REQUIRE(s.state == fan_core::DriveState::Running);
+    REQUIRE(s.ramp_active);
+    REQUIRE(s.applied_duty_pct == 0);
+    REQUIRE(s.integrator == 0.0f);
+
+    for (int i = 0; i < 10; ++i) {
+        fan_core::step(s, cfg, fan_core::Mode::Open, 500, 50, 1000, 0, 100);
+    }
+    REQUIRE(s.applied_duty_pct == 50);
+    REQUIRE_FALSE(s.ramp_active);
+}
+
 TEST_CASE("fan: ramp is exempt from the duty minimum", "[REQ-009-04]")
 {
     const auto cfg = test_config();

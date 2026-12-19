@@ -101,6 +101,16 @@ inline void enable_ramp(State &s)
     s.applied_duty_pct = 0;
 }
 
+/* Boot enable (REQ-009-04/06): fresh control state with the drive running
+ * and the soft-start ramp active. Every boot resumes the stored/default
+ * setting; `fan off` is runtime only. */
+inline void boot_start(State &s)
+{
+    s = State{};
+    s.state = DriveState::Running;
+    enable_ramp(s);
+}
+
 /* fan off: duty 0, drive stopped; runtime only, never persisted. */
 inline void stop_drive(State &s)
 {

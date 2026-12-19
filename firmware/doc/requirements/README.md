@@ -30,5 +30,5 @@ the command reference in `SPEC-007`) and the test plan (`SPEC-012`); the index
 is in [`specifications/README.md`](../specifications/README.md).
 Decisions recorded 2026-12-12 (interview): pure PI fan controller, power-cycle
 `restart`/`recovery`, no mDNS (pihole DNS + DHCP reservation), test-only
-`FW_VERSION_OVERRIDE`, wolfssh 1.4.20 + wolfssl 5.8.2, latest ESP-IDF 5.x.
+`FW_VERSION_OVERRIDE`, wolfssh 1.6.0 + wolfssl 5.9.4, latest ESP-IDF 5.x.
 The next session is the implementation session against these specifications.

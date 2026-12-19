@@ -6,18 +6,23 @@
  * and both resolve "user_settings.h" to this file (components/wolfssl/include
  * is on their include path).
  *
- * wolfSSL is vendored at components/wolfssl (version 5.8.2, see its
- * README.md); wolfSSH is the managed component wolfssl/wolfssh 1.4.20
- * (src/idf_component.yml). The vendored copy is trimmed to what the build
- * compiles: the ESP-IDF example/test trees and the foreign-architecture
- * SP-math files (sp_arm*, sp_x86_64, sp_sm2_*, sp_c*, sp_dsp32) are removed;
- * they compile to empty objects for this target anyway (no SP_MATH selected).
+ * wolfSSL is vendored at components/wolfssl (version 5.9.4, see its
+ * README.md); wolfSSH is the git submodule at external/wolfssh
+ * (version 1.6.0, wrapped by components/wolfssh). The vendored copy is
+ * trimmed to what the build compiles: the ESP-IDF example/test trees and the
+ * foreign-architecture SP-math files (sp_arm*, sp_x86_64, sp_riscv64,
+ * sp_sm2_*, sp_c*, sp_dsp32) are removed; they compile to empty objects for
+ * this target anyway (no SP_MATH selected).
  *
  * Configuration goals (SPEC-001-04, REQ-011-04):
  *   - TLS/DTLS surface off (SSH-only device; no certificates, no sessions);
  *   - SSH key algorithms only: Ed25519, Curve25519 KEX, ECDSA P-256/384/521,
  *     RSA (signature verification for ssh-rsa authorized keys);
  *   - AES-GCM/CTR, HMAC-SHA2, SHA-256/384/512;
+ *   - weak algorithms removed at compile time: SHA-1 (MACs, DH groups,
+ *     ssh-rsa SHA-1 signatures) and AES-CBC (NO_SHA, NO_AES_CBC);
+ *   - interoperates with OpenSSH 9.6 and newer (verified: rsa-sha2-256/512,
+ *     curve25519-sha256, aes*-gcm@openssh.com, hmac-sha2-256/512);
  *   - WOLFSSH_SCP on, WOLFSSH_SFTP off, WOLFSSH_TERM off (pty-req is accepted
  *     and ignored without terminal emulation);
  *   - debugging trimmed (only malloc-failure detail kept).
@@ -108,6 +113,18 @@
 #define WOLFSSL_SHA512
 #define HAVE_AESGCM
 #define WOLFSSL_AES_COUNTER
+
+/* --- Weak algorithms off (hardening) ---------------------------------------
+ * wolfSSH 1.6.0 soft-disables SHA-1 and AES-CBC by default (they are not
+ * advertised in KEXINIT unless WOLFSSH_NO_*_SOFT_DISABLE is defined, which
+ * has the inverted meaning "do not soft-disable"). These two defines also
+ * remove the implementations: NO_SHA makes wolfSSH derive WOLFSSH_NO_SHA1
+ * (no hmac-sha1, no diffie-hellman-group1/14-sha1, no ssh-rsa SHA-1
+ * signatures); NO_AES_CBC leaves HAVE_AES_CBC undefined, so wolfSSH derives
+ * WOLFSSH_NO_AES_CBC. ssh-rsa authorized keys still authenticate via
+ * rsa-sha2-256/512 (default in OpenSSH >= 8.2). */
+#define NO_SHA
+#define NO_AES_CBC
 
 /* --- Debugging (trimmed) ---------------------------------------------------
  * Full debugging off; only malloc-failure detail kept. */

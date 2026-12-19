@@ -34,9 +34,11 @@
   the wolfSSH submodule sources as the component `wolfssh` (`SPEC-001-03`); it
   contains no project sources and no project settings beyond the submodule
   source/include paths, excludes and `REQUIRES`/`PRIV_REQUIRES`.
-- `firmware/components/wolfssl/CMakeLists.txt` - the upstream wolfSSL
-  Espressif CMake integration, vendored unmodified with the library and not a
-  place for project settings.
+- `firmware/components/wolfssl/CMakeLists.txt` - the Espressif CMake
+  integration, vendored with the library and adapted where the project
+  configuration requires it: it does not require `esp-tls` (no TLS) and its
+  `EXCLUDE_SRCS` list holds the sources wolfSSL 5.9.4 includes into `ssl.c`,
+  `pk.c` and `asn.c`; it is still not a place for project settings.
 - Implementations are `.cpp`, headers are `.hpp` (`SPEC-000`); only
   third-party (vendored/managed) code is C.
 - No `main/` directory; `app_main()` is defined in `src/app_main.cpp` with
@@ -64,9 +66,9 @@ firmware/
 ├── partitions.csv, README.md, .gitignore
 ├── cmake/             (fw_bootstrap.cmake, fw_tests.cmake; SPEC-001-10)
 ├── components/
-│   ├── wolfssl/       (vendored wolfSSL 5.8.2 + include/user_settings.h)
+│   ├── wolfssl/       (vendored wolfSSL 5.9.4 + include/user_settings.h)
 │   └── wolfssh/       (ESP-IDF adapter CMakeLists.txt for the submodule)
-├── external/wolfssh/  (git submodule, v1.4.20-stable; see .gitmodules in the repo root)
+├── external/wolfssh/  (git submodule, v1.6.0-stable; see .gitmodules in the repo root)
 ├── header/            (*.hpp, one per module + config.hpp)
 ├── src/               (*.cpp + CMakeLists.txt + idf_component.yml + Kconfig.projbuild)
 ├── doc/               (requirements/, specifications/)
@@ -86,12 +88,12 @@ to it in `components/` (`SPEC-001-03`).
   `joltwallet/littlefs`, pinned to `1.23.4` (2026-12-12). The
   `espressif/mdns` dependency is **not** declared (mDNS dropped,
   `REQ-002-08`).
-- wolfSSL 5.8.2 is **vendored** at `components/wolfssl` with the shared
+- wolfSSL 5.9.4 is **vendored** at `components/wolfssl` with the shared
   `user_settings.h` (`SPEC-001-04`). The managed wolfssl component does not
   allow the required wolfSSH configuration (`WOLFSSH_SCP`) and brings its own
   settings template, so it is not used.
-- wolfSSH 1.4.20 is a **git submodule** at `external/wolfssh`, pinned to tag
-  `v1.4.20-stable` in the repo root's `.gitmodules`. The configure step fetches
+- wolfSSH 1.6.0 is a **git submodule** at `external/wolfssh`, pinned to tag
+  `v1.6.0-stable` in the repo root's `.gitmodules`. The configure step fetches
   it when it is missing (`SPEC-001-10`); the submodule carries no CMakeLists,
   `components/wolfssh/CMakeLists.txt` registers its sources as component
   `wolfssh` (`REQUIRES lwip wolfssl`, `EXCLUDE_SRCS src/misc.c`). A still
@@ -118,9 +120,18 @@ to it in `components/` (`SPEC-001-03`).
   `components/wolfssl/include/user_settings.h`; it is the only place that
   configures wolfSSL/wolfSSH and is used by both libraries.
 - It must: define `WOLFSSL_ESPIDF`/`WOLFSSL_USER_SETTINGS`-style config,
-  disable TLS/DTLS and unneeded RSA/ECC, enable Curve25519 KEX, Ed25519,
-  AES-GCM/CTR, HMAC-SHA2, SHA-256/512, enable `WOLFSSH_SCP`
-  (no `WOLFSSH_SFTP`), and trim debugging.
+  disable TLS/DTLS and unneeded RSA/ECC, disable SHA-1 (MACs, SHA-1 DH groups,
+  ssh-rsa SHA-1 signatures) and AES-CBC via `NO_SHA` and `NO_AES_CBC` (wolfSSH
+  derives `WOLFSSH_NO_SHA1`/`WOLFSSH_NO_AES_CBC`, compiling the implementations
+  out), enable Curve25519 KEX, Ed25519, AES-GCM/CTR, HMAC-SHA2, SHA-256/512,
+  enable `WOLFSSH_SCP` (no `WOLFSSH_SFTP`), and trim debugging.
+- `WOLFSSH_NO_SHA1_SOFT_DISABLE` and `WOLFSSH_NO_AES_CBC_SOFT_DISABLE` must
+  **not** be defined: their meaning is inverted and they re-advertise the weak
+  algorithms. The offered algorithm set (curve25519-sha256,
+  ecdh-sha2-nistp256/384/521, diffie-hellman-group14-sha256, group16-sha512,
+  group-exchange-sha256, AES-GCM/CTR, hmac-sha2-256/512, ssh-ed25519 host key,
+  user keys ssh-ed25519, rsa-sha2-256/512 and ecdsa-sha2-*) interoperates
+  with OpenSSH 9.6 and newer.
 - Any additional wolfSSL copy anywhere in the tree is a defect.
 - The set of accepted user-auth key types (`REQ-004-03`) is bounded by the
   algorithm features enabled here.
@@ -180,7 +191,10 @@ littlefs, data, spiffs,  0x2B0000, 0x150000,
 `sdkconfig.defaults` sets: 4 MB flash, custom partition table,
 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`,
 `CONFIG_COMPILER_OPTIMIZATION_SIZE=y`, Bluetooth disabled, SD/SPI-FFat
-disabled/not linked, LittleFS enabled, task watchdog enabled.
+disabled/not linked, WiFi softAP and WPA-Enterprise support disabled, mbedTLS
+certificate bundle disabled (no TLS; mbedTLS itself remains because
+esp_wifi/wpa_supplicant need its crypto), LittleFS enabled, task
+watchdog enabled.
 
 `sdkconfig.defaults.qemu` (test builds only) sets:
 `CONFIG_APP_NET_BACKEND_QEMU_ETH=y`, `CONFIG_ETH_USE_OPENETH=y`,

@@ -82,7 +82,7 @@ none beyond the public interfaces (single caller: `ssh_server`).
 ## Private function description
 
 - `scp_port_hooks()` - the wolfSSH file-I/O hook adapters (open/write/close
-  over `OtaUpdate`). The exact hook surface of wolfSSH 1.4.20 is verified
+  over `OtaUpdate`). The exact hook surface of wolfSSH 1.6.0 is verified
   against the pinned version at implementation time; real `scp` is mandatory
   (`REQ-006-01`), so there is no fallback upload path (the stdin
   `update-firmware` command was removed from the requirements, 2026-11-07).

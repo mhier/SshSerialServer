@@ -1,6 +1,6 @@
 /* wolfmath.c
  *
- * Copyright (C) 2006-2025 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfSSL.
  *
@@ -43,9 +43,13 @@
 
 #if !defined(NO_BIG_INT) || defined(WOLFSSL_SP_MATH)
 
-#if !defined(WC_NO_CACHE_RESISTANT) && \
-    ((defined(HAVE_ECC) && defined(ECC_TIMING_RESISTANT)) || \
-     (defined(USE_FAST_MATH) && defined(TFM_TIMING_RESISTANT)))
+#if !defined(WC_NO_GLOBAL_OBJECT_POINTERS) && \
+    ((!defined(WC_NO_CACHE_RESISTANT) && \
+      ((defined(HAVE_ECC) && defined(ECC_TIMING_RESISTANT)) || \
+       (defined(USE_FAST_MATH) && defined(TFM_TIMING_RESISTANT)))) || \
+     ((defined(WOLFSSL_SP_MATH_ALL) && !defined(WOLFSSL_RSA_VERIFY_ONLY) && \
+       !defined(WOLFSSL_RSA_PUBLIC_ONLY)) || !defined(NO_DH) || \
+      defined(OPENSSL_ALL) && defined(WC_PROTECT_ENCRYPTED_MEM)))
 
     /* all off / all on pointer addresses for constant calculations */
     /* ecc.c uses same table */
@@ -95,10 +99,10 @@ int mp_get_digit_count(const mp_int* a)
 
 mp_digit mp_get_digit(const mp_int* a, int n)
 {
-    if (a == NULL)
+    if (a == NULL || n < 0)
         return 0;
 
-    return (n < 0 || (unsigned int)n >= (unsigned int)a->used) ? 0 : a->dp[n];
+    return ((unsigned int)n >= (unsigned int)a->used) ? 0 : a->dp[n];
 }
 
 #if defined(HAVE_ECC) || defined(WOLFSSL_MP_COND_COPY)
@@ -250,14 +254,18 @@ int wc_export_int(mp_int* mp, byte* buf, word32* len, word32 keySz,
     else {
         /* for WC_TYPE_UNSIGNED_BIN keySz is used to zero pad.
          * The key size is always returned as the size */
+        int mpSz = 0;
         if (*len < keySz) {
             *len = keySz;
             return BUFFER_E;
         }
         *len = keySz;
+        mpSz = mp_unsigned_bin_size(mp);
+        if (mpSz < 0 || (word32)mpSz > keySz) {
+            return BUFFER_E;
+        }
         XMEMSET(buf, 0, *len);
-        err = mp_to_unsigned_bin(mp, buf +
-            (keySz - (word32)mp_unsigned_bin_size(mp)));
+        err = mp_to_unsigned_bin(mp, buf + (keySz - (word32)mpSz));
     }
 
     return err;
@@ -513,7 +521,8 @@ const char *wc_GetMathInfo(void)
     #endif
 
     /* ARM Assembly speedups */
-    #if defined(WOLFSSL_ARMASM) || defined(USE_INTEL_SPEEDUP)
+    #if defined(WOLFSSL_ARMASM) || defined(USE_INTEL_SPEEDUP) || \
+        defined(WOLFSSL_RISCV_ASM) || defined(WOLFSSL_PPC32_ASM)
         "\n\tAssembly Speedups:"
 
         #ifdef WOLFSSL_ARMASM
@@ -533,7 +542,7 @@ const char *wc_GetMathInfo(void)
             #ifdef WOLFSSL_ARM_ARCH
                 " ARM ARCH=" WC_STRINGIFY(WOLFSSL_ARM_ARCH)
             #endif
-        #endif
+        #endif /* WOLFSSL_ARMASM */
 
         #ifdef USE_INTEL_SPEEDUP
             " INTELASM"
@@ -541,6 +550,50 @@ const char *wc_GetMathInfo(void)
                 " AES"
             #endif
         #endif
+
+        #ifdef WOLFSSL_RISCV_ASM
+            " RISCVASM"
+            #ifdef WOLFSSL_RISCV_BASE_BIT_MANIPULATION
+                " REV8"
+            #endif
+            #ifdef WOLFSSL_RISCV_CARRYLESS
+                " CLMUL CLMULH"
+            #endif
+            #ifdef WOLFSSL_RISCV_BIT_MANIPULATION
+                " PACK"
+            #endif
+            #ifdef WOLFSSL_RISCV_BIT_MANIPULATION_TERNARY
+                " FSL FSR FSRI CMOV CMIX"
+            #endif
+            #ifdef WOLFSSL_RISCV_VECTOR_BASE_BIT_MANIPULATION
+                " VBREV8"
+            #endif
+            #ifdef WOLFSSL_RISCV_VECTOR_CARRYLESS
+                " VCLMUL VCLMULH"
+            #endif
+            #ifdef WOLFSSL_RISCV_VECTOR_GCM
+                " VGMUL VHHSH"
+            #endif
+            #ifdef WOLFSSL_RISCV_VECTOR_CRYPTO_ASM
+                " Vector AES SHA-2"
+            #endif
+            #ifdef WOLFSSL_RISCV_SCALAR_CRYPTO_ASM
+                " AES encrypt/decrpyt SHA-2"
+            #endif
+        #endif /* WOLFSSL_RISCV_ASM */
+
+        #ifdef WOLFSSL_PPC32_ASM
+            " PPC32ASM"
+            #ifdef WOLFSSL_PPC32_ASM_INLINE
+                " INLINE"
+            #endif
+            #ifdef WOLFSSL_PPC32_ASM_SMALL
+                " SMALL"
+            #endif
+            #ifdef WOLFSSL_PPC32_ASM_SPE
+                " SPE"
+            #endif
+        #endif /* WOLFSSL_PPC32_ASM */
 
         #ifdef WOLFSSL_USE_ALIGN
             " ALIGN"

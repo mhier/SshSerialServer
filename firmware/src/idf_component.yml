@@ -1,8 +1,8 @@
 dependencies:
   idf: ">=5.5,<6"
   # The crypto and SSH libraries are NOT declared here: wolfSSL is vendored
-  # at components/wolfssl (5.8.2) and wolfSSH is the git submodule at
-  # external/wolfssh (v1.4.20-stable, wrapped by components/wolfssh). Both
+  # at components/wolfssl (5.9.4) and wolfSSH is the git submodule at
+  # external/wolfssh (v1.6.0-stable, wrapped by components/wolfssh). Both
   # need the shared user_settings.h, which the managed wolfssl component
   # forbids, and WOLFSSH_SCP cannot be enabled through its Kconfig template
   # (SPEC-001-03). Only non-wolfSSL dependencies are managed.

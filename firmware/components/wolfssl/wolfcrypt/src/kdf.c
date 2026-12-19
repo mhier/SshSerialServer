@@ -1,6 +1,6 @@
 /* kdf.c
  *
- * Copyright (C) 2006-2025 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfSSL.
  *
@@ -19,14 +19,14 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1335, USA
  */
 
+#define WC_FIPS_LL_CRYPTO
+#define _WC_BUILDING_KDF_C
+
 #include <wolfssl/wolfcrypt/libwolfssl_sources.h>
 
 #ifndef NO_KDF
 
 #if FIPS_VERSION3_GE(5,0,0)
-    /* set NO_WRAPPERS before headers, use direct internal f()s not wrappers */
-    #define FIPS_NO_WRAPPERS
-
     #ifdef USE_WINDOWS_API
         #pragma code_seg(".fipsA$h")
         #pragma const_seg(".fipsB$h")
@@ -43,8 +43,11 @@
 
 #include <wolfssl/wolfcrypt/hmac.h>
 #include <wolfssl/wolfcrypt/kdf.h>
-#ifdef WC_SRTP_KDF
-#include <wolfssl/wolfcrypt/aes.h>
+#if defined(WC_SRTP_KDF) || defined(HAVE_CMAC_KDF)
+    #include <wolfssl/wolfcrypt/aes.h>
+#endif
+#ifdef WOLF_CRYPTO_CB
+    #include <wolfssl/wolfcrypt/cryptocb.h>
 #endif
 
 #if FIPS_VERSION3_GE(6,0,0)
@@ -68,8 +71,8 @@
 
 /* Pseudo Random Function for MD5, SHA-1, SHA-256, SHA-384, or SHA-512 */
 int wc_PRF(byte* result, word32 resLen, const byte* secret,
-                  word32 secLen, const byte* seed, word32 seedLen, int hash,
-                  void* heap, int devId)
+                  word32 secLen, const byte* seed, word32 seedLen,
+                  int hash_type, void* heap, int devId)
 {
     word32 len = P_HASH_MAX_SIZE;
     word32 times;
@@ -84,45 +87,49 @@ int wc_PRF(byte* result, word32 resLen, const byte* secret,
     Hmac   hmac[1];
 #endif
 
-    switch (hash) {
+    if ((result == NULL && resLen != 0) || (secret == NULL && secLen != 0) ||
+       (seed == NULL && seedLen != 0))
+        return BAD_FUNC_ARG;
+
+    switch (hash_type) {
     #ifndef NO_MD5
         case md5_mac:
-            hash = WC_MD5;
+            hash_type = WC_MD5;
             len  = WC_MD5_DIGEST_SIZE;
         break;
     #endif
 
     #ifndef NO_SHA256
         case sha256_mac:
-            hash = WC_SHA256;
+            hash_type = WC_SHA256;
             len  = WC_SHA256_DIGEST_SIZE;
         break;
     #endif
 
     #ifdef WOLFSSL_SHA384
         case sha384_mac:
-            hash = WC_SHA384;
+            hash_type = WC_SHA384;
             len  = WC_SHA384_DIGEST_SIZE;
         break;
     #endif
 
     #ifdef WOLFSSL_SHA512
         case sha512_mac:
-            hash = WC_SHA512;
+            hash_type = WC_SHA512;
             len  = WC_SHA512_DIGEST_SIZE;
         break;
     #endif
 
     #ifdef WOLFSSL_SM3
         case sm3_mac:
-            hash = WC_SM3;
+            hash_type = WC_SM3;
             len  = WC_SM3_DIGEST_SIZE;
         break;
     #endif
 
     #ifndef NO_SHA
         case sha_mac:
-            hash = WC_SHA;
+            hash_type = WC_SHA;
             len  = WC_SHA_DIGEST_SIZE;
         break;
     #endif
@@ -160,7 +167,7 @@ int wc_PRF(byte* result, word32 resLen, const byte* secret,
 
     ret = wc_HmacInit(hmac, heap, devId);
     if (ret == 0) {
-        ret = wc_HmacSetKey(hmac, hash, secret, secLen);
+        ret = wc_HmacSetKey(hmac, hash_type, secret, secLen);
         if (ret == 0)
             ret = wc_HmacUpdate(hmac, seed, seedLen); /* A0 = seed */
         if (ret == 0)
@@ -209,10 +216,8 @@ int wc_PRF(byte* result, word32 resLen, const byte* secret,
     wc_MemZero_Check(hmac,    sizeof(Hmac));
 #endif
 
-#ifdef WOLFSSL_SMALL_STACK
-    XFREE(current, heap, DYNAMIC_TYPE_DIGEST);
-    XFREE(hmac,     heap, DYNAMIC_TYPE_HMAC);
-#endif
+    WC_FREE_VAR_EX(current, heap, DYNAMIC_TYPE_DIGEST);
+    WC_FREE_VAR_EX(hmac, heap, DYNAMIC_TYPE_HMAC);
 
     return ret;
 }
@@ -228,37 +233,40 @@ int wc_PRF_TLSv1(byte* digest, word32 digLen, const byte* secret,
     const byte* md5_half;
     const byte* sha_half;
     byte*      md5_result;
-#ifdef WOLFSSL_SMALL_STACK
-    byte*      sha_result;
-    byte*      labelSeed;
-#else
-    byte       sha_result[MAX_PRF_DIG];    /* digLen is real size */
-    byte       labelSeed[MAX_PRF_LABSEED];
-#endif
+    WC_DECLARE_VAR(sha_result, byte, MAX_PRF_DIG, heap); /* digLen is real size */
+    WC_DECLARE_VAR(labelSeed, byte, MAX_PRF_LABSEED, heap);
 
+    if ((digest == NULL && digLen  != 0) ||
+        (secret == NULL && secLen  != 0) ||
+        (label  == NULL && labLen  != 0) ||
+        (seed   == NULL && seedLen != 0)) {
+        return BAD_FUNC_ARG;
+    }
+
+    /* labLen + seedLen is checked with subtraction to avoid word32 wraparound
+     * (the labLen bound first ensures MAX_PRF_LABSEED - labLen cannot
+     * underflow). */
     if (half > MAX_PRF_HALF ||
-        labLen + seedLen > MAX_PRF_LABSEED ||
+        labLen > MAX_PRF_LABSEED || seedLen > (MAX_PRF_LABSEED - labLen) ||
         digLen > MAX_PRF_DIG)
     {
         return BUFFER_E;
     }
 
-#ifdef WOLFSSL_SMALL_STACK
-    sha_result = (byte*)XMALLOC(MAX_PRF_DIG, heap, DYNAMIC_TYPE_DIGEST);
-    labelSeed = (byte*)XMALLOC(MAX_PRF_LABSEED, heap, DYNAMIC_TYPE_DIGEST);
-    if (sha_result == NULL || labelSeed == NULL) {
-        XFREE(sha_result, heap, DYNAMIC_TYPE_DIGEST);
-        XFREE(labelSeed, heap, DYNAMIC_TYPE_DIGEST);
-        return MEMORY_E;
-    }
-#endif
+    WC_ALLOC_VAR_EX(sha_result, byte, MAX_PRF_DIG, heap, DYNAMIC_TYPE_DIGEST,
+                    return MEMORY_E);
+    WC_ALLOC_VAR_EX(labelSeed, byte, MAX_PRF_LABSEED, heap, DYNAMIC_TYPE_DIGEST,
+                    { WC_FREE_VAR_EX(sha_result, heap, DYNAMIC_TYPE_DIGEST);
+                      return MEMORY_E; });
 
     md5_half = secret;
     sha_half = secret + half - secLen % 2;
     md5_result = digest;
 
-    XMEMCPY(labelSeed, label, labLen);
-    XMEMCPY(labelSeed + labLen, seed, seedLen);
+    if (labLen != 0)
+        XMEMCPY(labelSeed, label, labLen);
+    if (seedLen != 0)
+        XMEMCPY(labelSeed + labLen, seed, seedLen);
 
     if ((ret = wc_PRF(md5_result, digLen, md5_half, half, labelSeed,
                                 labLen + seedLen, md5_mac, heap, devId)) == 0) {
@@ -278,10 +286,8 @@ int wc_PRF_TLSv1(byte* digest, word32 digLen, const byte* secret,
     wc_MemZero_Check(sha_result, MAX_PRF_DIG);
 #endif
 
-#ifdef WOLFSSL_SMALL_STACK
-    XFREE(sha_result, heap, DYNAMIC_TYPE_DIGEST);
-    XFREE(labelSeed, heap, DYNAMIC_TYPE_DIGEST);
-#endif
+    WC_FREE_VAR_EX(sha_result, heap, DYNAMIC_TYPE_DIGEST);
+    WC_FREE_VAR_EX(labelSeed, heap, DYNAMIC_TYPE_DIGEST);
 
     return ret;
 }
@@ -294,6 +300,13 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
 {
     int ret = 0;
 
+    if ((digest == NULL && digLen  != 0) ||
+        (secret == NULL && secLen  != 0) ||
+        (label  == NULL && labLen  != 0) ||
+        (seed   == NULL && seedLen != 0)) {
+        return BAD_FUNC_ARG;
+    }
+
 #ifdef WOLFSSL_DEBUG_TLS
     WOLFSSL_MSG("  secret");
     WOLFSSL_BUFFER(secret, secLen);
@@ -303,27 +316,22 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
     WOLFSSL_BUFFER(seed, seedLen);
 #endif
 
-
     if (useAtLeastSha256) {
-    #ifdef WOLFSSL_SMALL_STACK
-        byte* labelSeed;
-    #else
-        byte  labelSeed[MAX_PRF_LABSEED];
-    #endif
+        WC_DECLARE_VAR(labelSeed, byte, MAX_PRF_LABSEED, 0);
 
-        if (labLen + seedLen > MAX_PRF_LABSEED) {
+        /* Checked with subtraction to avoid word32 wraparound of
+         * labLen + seedLen. */
+        if (labLen > MAX_PRF_LABSEED || seedLen > (MAX_PRF_LABSEED - labLen)) {
             return BUFFER_E;
         }
 
-    #ifdef WOLFSSL_SMALL_STACK
-        labelSeed = (byte*)XMALLOC(MAX_PRF_LABSEED, heap, DYNAMIC_TYPE_DIGEST);
-        if (labelSeed == NULL) {
-            return MEMORY_E;
-        }
-    #endif
+        WC_ALLOC_VAR_EX(labelSeed, byte, MAX_PRF_LABSEED, heap,
+            DYNAMIC_TYPE_DIGEST, return MEMORY_E);
 
-        XMEMCPY(labelSeed, label, labLen);
-        XMEMCPY(labelSeed + labLen, seed, seedLen);
+        if (labLen != 0)
+            XMEMCPY(labelSeed, label, labLen);
+        if (seedLen != 0)
+            XMEMCPY(labelSeed + labLen, seed, seedLen);
 
         /* If a cipher suite wants an algorithm better than sha256, it
          * should use better. */
@@ -334,9 +342,7 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
         ret = wc_PRF(digest, digLen, secret, secLen, labelSeed,
                      labLen + seedLen, hash_type, heap, devId);
 
-    #ifdef WOLFSSL_SMALL_STACK
-        XFREE(labelSeed, heap, DYNAMIC_TYPE_DIGEST);
-    #endif
+        WC_FREE_VAR_EX(labelSeed, heap, DYNAMIC_TYPE_DIGEST);
     }
     else {
 #ifndef NO_OLD_TLS
@@ -367,8 +373,14 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
     int wc_Tls13_HKDF_Extract_ex(byte* prk, const byte* salt, word32 saltLen,
         byte* ikm, word32 ikmLen, int digest, void* heap, int devId)
     {
-        int ret;
+        byte   tmp[WC_MAX_DIGEST_SIZE]; /* localIkm helper */
+        const  byte* localIkm;  /* either points to user input or tmp */
+        int    ret;
         word32 len = 0;
+
+        if (prk == NULL || (ikm == NULL && ikmLen > 0)) {
+            return BAD_FUNC_ARG;
+        }
 
         switch (digest) {
             #ifndef NO_SHA256
@@ -399,25 +411,28 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
                 return BAD_FUNC_ARG;
         }
 
-        /* When length is 0 then use zeroed data of digest length. */
+        /* When length is 0 then use zeroed data of digest length. The caller's
+         * buffer is not sized for this, so use a local one. */
+        localIkm = ikm;
         if (ikmLen == 0) {
+            XMEMSET(tmp, 0, len);
+            localIkm = tmp;
             ikmLen = len;
-            XMEMSET(ikm, 0, len);
         }
 
 #ifdef WOLFSSL_DEBUG_TLS
         WOLFSSL_MSG("  Salt");
         WOLFSSL_BUFFER(salt, saltLen);
         WOLFSSL_MSG("  IKM");
-        WOLFSSL_BUFFER(ikm, ikmLen);
+        WOLFSSL_BUFFER(localIkm, ikmLen);
 #endif
 
 #if !defined(HAVE_SELFTEST) && (!defined(HAVE_FIPS) || \
     (defined(FIPS_VERSION_GE) && FIPS_VERSION_GE(5,3)))
-        ret = wc_HKDF_Extract_ex(digest, salt, saltLen, ikm, ikmLen, prk, heap,
-            devId);
+        ret = wc_HKDF_Extract_ex(digest, salt, saltLen, localIkm, ikmLen, prk,
+            heap, devId);
 #else
-        ret = wc_HKDF_Extract(digest, salt, saltLen, ikm, ikmLen, prk);
+        ret = wc_HKDF_Extract(digest, salt, saltLen, localIkm, ikmLen, prk);
         (void)heap;
         (void)devId;
 #endif
@@ -448,11 +463,7 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
     {
         int    ret = 0;
         word32 idx = 0;
-    #ifdef WOLFSSL_SMALL_STACK
-        byte*  data;
-    #else
-        byte   data[MAX_TLS13_HKDF_LABEL_SZ];
-    #endif
+        WC_DECLARE_VAR(data, byte, MAX_TLS13_HKDF_LABEL_SZ, 0);
 
         /* okmLen (2) + protocol|label len (1) + info len(1) + protocollen +
          * labellen + infolen */
@@ -461,12 +472,8 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
             return BUFFER_E;
         }
 
-    #ifdef WOLFSSL_SMALL_STACK
-        data = (byte*)XMALLOC(idx, NULL, DYNAMIC_TYPE_TMP_BUFFER);
-        if (data == NULL) {
-            return MEMORY_E;
-        }
-    #endif
+        WC_ALLOC_VAR_EX(data, byte, idx, NULL, DYNAMIC_TYPE_TMP_BUFFER,
+            return MEMORY_E);
         idx = 0;
 
         /* Output length. */
@@ -524,9 +531,7 @@ int wc_PRF_TLS(byte* digest, word32 digLen, const byte* secret, word32 secLen,
     #ifdef WOLFSSL_CHECK_MEM_ZERO
         wc_MemZero_Check(data, idx);
     #endif
-    #ifdef WOLFSSL_SMALL_STACK
-        XFREE(data, NULL, DYNAMIC_TYPE_TMP_BUFFER);
-    #endif
+        WC_FREE_VAR_EX(data, NULL, DYNAMIC_TYPE_TMP_BUFFER);
         return ret;
     }
 
@@ -819,8 +824,10 @@ int wc_SSH_KDF(byte hashId, byte keyId, byte* key, word32 keySz,
     remainder = keySz % digestSz;
 
     ret = _HashInit(enmhashId, &hash);
-    if (ret == 0)
-        ret = _HashUpdate(enmhashId, &hash, kSzFlat, LENGTH_SZ);
+    if (ret != 0)
+        return ret;
+
+    ret = _HashUpdate(enmhashId, &hash, kSzFlat, LENGTH_SZ);
     if (ret == 0 && kPad)
         ret = _HashUpdate(enmhashId, &hash, &pad, 1);
     if (ret == 0)
@@ -916,8 +923,7 @@ static void wc_srtp_kdf_first_block(const byte* salt, word32 saltSz, int kdrIdx,
         block[i] = 0;
     }
     XMEMCPY(block + WC_SRTP_MAX_SALT - saltSz, salt, saltSz);
-    block[WC_SRTP_MAX_SALT] = 0;
-    /* block[15] is counter. */
+    /* block[14-15] are counter. */
 
     /* When kdrIdx is -1, don't XOR in index. */
     if (kdrIdx >= 0) {
@@ -967,6 +973,7 @@ static int wc_srtp_kdf_derive_key(byte* block, int idxSz, byte label,
     block[WC_SRTP_MAX_SALT - idxSz - 1] ^= label;
     for (i = 0; (ret == 0) && (i < blocks); i++) {
         /* Set counter. */
+        block[14] = (byte)(i >> 8);
         block[15] = (byte)i;
         /* Encrypt block into key buffer. */
         ret = wc_AesEcbEncrypt(aes, key, block, WC_AES_BLOCK_SIZE);
@@ -979,6 +986,7 @@ static int wc_srtp_kdf_derive_key(byte* block, int idxSz, byte label,
     if ((ret == 0) && (keySz > 0)) {
         byte enc[WC_AES_BLOCK_SIZE];
         /* Set counter. */
+        block[14] = (byte)(i >> 8);
         block[15] = (byte)i;
         /* Encrypt block into temporary. */
         ret = wc_AesEcbEncrypt(aes, enc, block, WC_AES_BLOCK_SIZE);
@@ -986,6 +994,7 @@ static int wc_srtp_kdf_derive_key(byte* block, int idxSz, byte label,
             /* Copy into key required amount. */
             XMEMCPY(key, enc, keySz);
         }
+        ForceZero(enc, sizeof(enc));
     }
     /* XOR out label. */
     block[WC_SRTP_MAX_SALT - idxSz - 1] ^= label;
@@ -1003,7 +1012,7 @@ static int wc_srtp_kdf_derive_key(byte* block, int idxSz, byte label,
  * @param [in]  saltSz   Size of random in bytes.
  * @param [in]  kdrIdx   Key derivation rate. kdr = 0 when -1, otherwise
  *                       kdr = 2^kdrIdx.
- * @param [in]  index    Index value to XOR in.
+ * @param [in]  idx      Index value to XOR in.
  * @param [out] key1     First key. Label value of 0x00.
  * @param [in]  key1Sz   Size of first key in bytes.
  * @param [out] key2     Second key. Label value of 0x01.
@@ -1023,16 +1032,13 @@ int wc_SRTP_KDF(const byte* key, word32 keySz, const byte* salt, word32 saltSz,
 {
     int ret = 0;
     byte block[WC_AES_BLOCK_SIZE];
-#ifdef WOLFSSL_SMALL_STACK
-    Aes* aes = NULL;
-#else
-    Aes aes[1];
-#endif
+    WC_DECLARE_VAR(aes, Aes, 1, 0);
     int aes_inited = 0;
 
     /* Validate parameters. */
     if ((key == NULL) || (keySz > AES_256_KEY_SIZE) || (salt == NULL) ||
-            (saltSz > WC_SRTP_MAX_SALT) || (kdrIdx < -1) || (kdrIdx > 24)) {
+            (saltSz > WC_SRTP_MAX_SALT) || (kdrIdx < -1) || (kdrIdx > 24) ||
+            ((kdrIdx >= 0) && (idx == NULL))) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -1078,9 +1084,7 @@ int wc_SRTP_KDF(const byte* key, word32 keySz, const byte* salt, word32 saltSz,
 
     if (aes_inited)
         wc_AesFree(aes);
-#ifdef WOLFSSL_SMALL_STACK
-    XFREE(aes, NULL, DYNAMIC_TYPE_CIPHER);
-#endif
+    WC_FREE_VAR_EX(aes, NULL, DYNAMIC_TYPE_CIPHER);
     return ret;
 }
 
@@ -1094,7 +1098,7 @@ int wc_SRTP_KDF(const byte* key, word32 keySz, const byte* salt, word32 saltSz,
  * @param [in]  saltSz   Size of random in bytes.
  * @param [in]  kdrIdx   Key derivation rate index. kdr = 0 when -1, otherwise
  *                       kdr = 2^kdrIdx. See wc_SRTP_KDF_kdr_to_idx()
- * @param [in]  index    Index value to XOR in.
+ * @param [in]  idx      Index value to XOR in.
  * @param [out] key1     First key. Label value of 0x03.
  * @param [in]  key1Sz   Size of first key in bytes.
  * @param [out] key2     Second key. Label value of 0x04.
@@ -1114,11 +1118,7 @@ int wc_SRTCP_KDF_ex(const byte* key, word32 keySz, const byte* salt, word32 salt
 {
     int ret = 0;
     byte block[WC_AES_BLOCK_SIZE];
-#ifdef WOLFSSL_SMALL_STACK
-    Aes* aes = NULL;
-#else
-    Aes aes[1];
-#endif
+    WC_DECLARE_VAR(aes, Aes, 1, 0);
     int aes_inited = 0;
     int idxLen;
 
@@ -1132,7 +1132,8 @@ int wc_SRTCP_KDF_ex(const byte* key, word32 keySz, const byte* salt, word32 salt
 
     /* Validate parameters. */
     if ((key == NULL) || (keySz > AES_256_KEY_SIZE) || (salt == NULL) ||
-            (saltSz > WC_SRTP_MAX_SALT) || (kdrIdx < -1) || (kdrIdx > 24)) {
+            (saltSz > WC_SRTP_MAX_SALT) || (kdrIdx < -1) || (kdrIdx > 24) ||
+            ((kdrIdx >= 0) && (idx == NULL))) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -1177,9 +1178,7 @@ int wc_SRTCP_KDF_ex(const byte* key, word32 keySz, const byte* salt, word32 salt
 
     if (aes_inited)
         wc_AesFree(aes);
-#ifdef WOLFSSL_SMALL_STACK
-    XFREE(aes, NULL, DYNAMIC_TYPE_CIPHER);
-#endif
+    WC_FREE_VAR_EX(aes, NULL, DYNAMIC_TYPE_CIPHER);
     return ret;
 }
 
@@ -1202,7 +1201,7 @@ int wc_SRTCP_KDF(const byte* key, word32 keySz, const byte* salt, word32 saltSz,
  * @param [in]  saltSz    Size of random in bytes.
  * @param [in]  kdrIdx    Key derivation rate index. kdr = 0 when -1, otherwise
  *                        kdr = 2^kdrIdx. See wc_SRTP_KDF_kdr_to_idx()
- * @param [in]  index     Index value to XOR in.
+ * @param [in]  idx       Index value to XOR in.
  * @param [in]  label     Label to use when deriving key.
  * @param [out] outKey    Derived key.
  * @param [in]  outKeySz  Size of derived key in bytes.
@@ -1219,17 +1218,13 @@ int wc_SRTP_KDF_label(const byte* key, word32 keySz, const byte* salt,
 {
     int ret = 0;
     byte block[WC_AES_BLOCK_SIZE];
-#ifdef WOLFSSL_SMALL_STACK
-    Aes* aes = NULL;
-#else
-    Aes aes[1];
-#endif
+    WC_DECLARE_VAR(aes, Aes, 1, 0);
     int aes_inited = 0;
 
     /* Validate parameters. */
     if ((key == NULL) || (keySz > AES_256_KEY_SIZE) || (salt == NULL) ||
             (saltSz > WC_SRTP_MAX_SALT) || (kdrIdx < -1) || (kdrIdx > 24) ||
-            (outKey == NULL)) {
+            (outKey == NULL) || ((kdrIdx >= 0) && (idx == NULL))) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -1264,9 +1259,7 @@ int wc_SRTP_KDF_label(const byte* key, word32 keySz, const byte* salt,
 
     if (aes_inited)
         wc_AesFree(aes);
-#ifdef WOLFSSL_SMALL_STACK
-    XFREE(aes, NULL, DYNAMIC_TYPE_CIPHER);
-#endif
+    WC_FREE_VAR_EX(aes, NULL, DYNAMIC_TYPE_CIPHER);
     return ret;
 
 }
@@ -1281,7 +1274,7 @@ int wc_SRTP_KDF_label(const byte* key, word32 keySz, const byte* salt,
  * @param [in]  saltSz    Size of random in bytes.
  * @param [in]  kdrIdx    Key derivation rate index. kdr = 0 when -1, otherwise
  *                        kdr = 2^kdrIdx. See wc_SRTP_KDF_kdr_to_idx()
- * @param [in]  index     Index value to XOR in.
+ * @param [in]  idx       Index value to XOR in.
  * @param [in]  label     Label to use when deriving key.
  * @param [out] outKey    Derived key.
  * @param [in]  outKeySz  Size of derived key in bytes.
@@ -1298,17 +1291,13 @@ int wc_SRTCP_KDF_label(const byte* key, word32 keySz, const byte* salt,
 {
     int ret = 0;
     byte block[WC_AES_BLOCK_SIZE];
-#ifdef WOLFSSL_SMALL_STACK
-    Aes* aes = NULL;
-#else
-    Aes aes[1];
-#endif
+    WC_DECLARE_VAR(aes, Aes, 1, 0);
     int aes_inited = 0;
 
     /* Validate parameters. */
     if ((key == NULL) || (keySz > AES_256_KEY_SIZE) || (salt == NULL) ||
             (saltSz > WC_SRTP_MAX_SALT) || (kdrIdx < -1) || (kdrIdx > 24) ||
-            (outKey == NULL)) {
+            (outKey == NULL) || ((kdrIdx >= 0) && (idx == NULL))) {
         ret = BAD_FUNC_ARG;
     }
 
@@ -1343,9 +1332,7 @@ int wc_SRTCP_KDF_label(const byte* key, word32 keySz, const byte* salt,
 
     if (aes_inited)
         wc_AesFree(aes);
-#ifdef WOLFSSL_SMALL_STACK
-    XFREE(aes, NULL, DYNAMIC_TYPE_CIPHER);
-#endif
+    WC_FREE_VAR_EX(aes, NULL, DYNAMIC_TYPE_CIPHER);
     return ret;
 
 }
@@ -1376,30 +1363,36 @@ static int wc_KDA_KDF_iteration(const byte* z, word32 zSz, word32 counter,
     byte* output)
 {
     byte counterBuf[4];
-    wc_HashAlg hash;
+    WC_DECLARE_VAR(hash, wc_HashAlg, 1, NULL);
     int ret;
 
-    ret = wc_HashInit(&hash, hashType);
-    if (ret != 0)
+    WC_ALLOC_VAR_EX(hash, wc_HashAlg, 1, NULL, DYNAMIC_TYPE_HASHES,
+                    return MEMORY_E);
+
+    ret = wc_HashInit(hash, hashType);
+    if (ret != 0) {
+        WC_FREE_VAR_EX(hash, NULL, DYNAMIC_TYPE_HASHES);
         return ret;
+    }
     c32toa(counter, counterBuf);
-    ret = wc_HashUpdate(&hash, hashType, counterBuf, 4);
+    ret = wc_HashUpdate(hash, hashType, counterBuf, 4);
     if (ret == 0) {
-        ret = wc_HashUpdate(&hash, hashType, z, zSz);
+        ret = wc_HashUpdate(hash, hashType, z, zSz);
     }
     if (ret == 0 && fixedInfoSz > 0) {
-        ret = wc_HashUpdate(&hash, hashType, fixedInfo, fixedInfoSz);
+        ret = wc_HashUpdate(hash, hashType, fixedInfo, fixedInfoSz);
     }
     if (ret == 0) {
-        ret = wc_HashFinal(&hash, hashType, output);
+        ret = wc_HashFinal(hash, hashType, output);
     }
-    wc_HashFree(&hash, hashType);
+    wc_HashFree(hash, hashType);
+    WC_FREE_VAR_EX(hash, NULL, DYNAMIC_TYPE_HASHES);
     return ret;
 }
 
 /**
  * \brief Performs the single-step key derivation function (KDF) as specified in
- * SP800-56C option 1.
+ * SP800-56C option 1. This implementation uses a 32 bit counter.
  *
  * \param [in] z The input keying material.
  * \param [in] zSz The size of the input keying material.
@@ -1431,35 +1424,44 @@ int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
         return BAD_FUNC_ARG;
 
     hashOutSz = wc_HashGetDigestSize(hashType);
-    if (hashOutSz == WC_NO_ERR_TRACE(HASH_TYPE_E))
+    if (hashOutSz <= 0)
         return BAD_FUNC_ARG;
 
     /* According to SP800_56C, table 1, the max input size (max_H_inputBits)
      * depends on the HASH algo. The smaller value in the table is (2**64-1)/8.
      * This is larger than the possible length using word32 integers. */
 
-    counter = 1;
+    counter = 1; /* init counter to 1, from SP800-56C section 4.1 */
     outIdx = 0;
     ret = 0;
 
     /* According to SP800_56C the number of iterations shall not be greater than
      * 2**32-1. This is not possible using word32 integers.*/
-    while (outIdx + hashOutSz <= derivedSecretSz) {
+    while (outIdx + (word32) hashOutSz <= derivedSecretSz) {
         ret = wc_KDA_KDF_iteration(z, zSz, counter, fixedInfo, fixedInfoSz,
             hashType, output + outIdx);
         if (ret != 0)
             break;
         counter++;
-        outIdx += hashOutSz;
+        outIdx += (word32) hashOutSz;
     }
 
     if (ret == 0 && outIdx < derivedSecretSz) {
+    #ifdef WOLFSSL_CHECK_MEM_ZERO
+        /* poison so a missed ForceZero on any path is caught by the check */
+        XMEMSET(hashTempBuf, 0xff, (word32) hashOutSz);
+        wc_MemZero_Add("wc_KDA_KDF_onestep hashTempBuf", hashTempBuf,
+            (word32) hashOutSz);
+    #endif
         ret = wc_KDA_KDF_iteration(z, zSz, counter, fixedInfo, fixedInfoSz,
             hashType, hashTempBuf);
         if (ret == 0) {
             XMEMCPY(output + outIdx, hashTempBuf, derivedSecretSz - outIdx);
         }
-        ForceZero(hashTempBuf, hashOutSz);
+        ForceZero(hashTempBuf, (word32) hashOutSz);
+    #ifdef WOLFSSL_CHECK_MEM_ZERO
+        wc_MemZero_Check(hashTempBuf, (word32) hashOutSz);
+    #endif
     }
 
     if (ret != 0) {
@@ -1469,5 +1471,303 @@ int wc_KDA_KDF_onestep(const byte* z, word32 zSz, const byte* fixedInfo,
     return ret;
 }
 #endif /* WC_KDF_NIST_SP_800_56C */
+
+#ifdef HAVE_CMAC_KDF
+/**
+ * \brief Performs the two-step cmac key derivation function (KDF) as
+ * specified in SP800-56C, section 5.1, in counter mode.
+ *
+ *            Z                               fixedInfo
+ *        ____|_________________________________|___________
+ *       |    |                                 |           |
+ *       |    ________________                ___________   |
+ * salt--|-> | Randomness     |              | Key       |  |
+ *       |   | Extract        | --Key_kdk--> | Expansion | -|-output-->
+ *       |    ----------------                -----------   |
+ *        --------------------------------------------------
+ *
+ * \param [in]  salt         The input keying material for cmac.
+ * \param [in]  salt_len     The size of the input keying material.
+ * \param [in]  z            The input shared secret (message to cmac).
+ * \param [in]  zSz          The size of the input shared secret.
+ * \param [in]  fixedInfo    The fixed information in the KDF.
+ * \param [in]  fixedInfoSz  The size of the fixed information.
+ * \param [out] output       The buffer to store the derived secret.
+ * \param [in]  outputSz     The desired size of the output secret.
+ * \param [in]  heap         The heap hint.
+ * \param [in]  devId        The device id.
+ *
+ * \return 0 if the KDF operation is successful.
+ * \return BAD_FUNC_ARG if the input parameters are invalid.
+ * \return negative error code if the KDF operation fails.
+ */
+int wc_KDA_KDF_twostep_cmac(const byte * salt, word32 salt_len,
+                            const byte* z, word32 zSz,
+                            const byte* fixedInfo, word32 fixedInfoSz,
+                            byte* output, word32 outputSz,
+                            void * heap, int devId)
+{
+    byte   Key_kdk[WC_AES_BLOCK_SIZE]; /* key derivation key*/
+    word32 kdk_len = sizeof(Key_kdk);
+    word32 tag_len = WC_AES_BLOCK_SIZE;
+    #ifdef WOLFSSL_SMALL_STACK
+    Cmac * cmac = NULL;
+    #else
+    Cmac   cmac[1];
+    #endif /* WOLFSSL_SMALL_STACK */
+    int    ret = 0;
+
+    /* screen out bad args. */
+    switch (salt_len) {
+    case AES_128_KEY_SIZE:
+    case AES_192_KEY_SIZE:
+    case AES_256_KEY_SIZE:
+        break; /* salt ok */
+    default:
+        WOLFSSL_MSG_EX("KDF twostep cmac: bad salt len: %d", salt_len);
+        return BAD_FUNC_ARG;
+    }
+
+    if (zSz == 0 || outputSz == 0) {
+        return BAD_FUNC_ARG;
+    }
+
+    if (fixedInfoSz > 0 && fixedInfo == NULL) {
+        return BAD_FUNC_ARG;
+    }
+
+    if (salt == NULL || z == NULL || output == NULL) {
+        return BAD_FUNC_ARG;
+    }
+
+    #ifdef WOLF_CRYPTO_CB
+    /* Try crypto callback first for complete operation */
+    if (devId != INVALID_DEVID) {
+         ret = wc_CryptoCb_Kdf_TwostepCmac(salt, salt_len, z, zSz,
+                                           fixedInfo, fixedInfoSz,
+                                           output, outputSz, devId);
+        if (ret != WC_NO_ERR_TRACE(CRYPTOCB_UNAVAILABLE)) {
+            return ret;
+        }
+        /* fall-through when unavailable */
+    }
+    #endif
+
+    XMEMSET(Key_kdk, 0, kdk_len);
+#ifdef WOLFSSL_CHECK_MEM_ZERO
+    /* register at the 0 baseline; every exit below checks it */
+    wc_MemZero_Add("wc_KDA_KDF_twostep_cmac Key_kdk", Key_kdk,
+        sizeof(Key_kdk));
+#endif
+
+    #ifdef WOLFSSL_SMALL_STACK
+    cmac = (Cmac*)XMALLOC(sizeof(Cmac), heap, DYNAMIC_TYPE_CMAC);
+    if (cmac == NULL) {
+    #ifdef WOLFSSL_CHECK_MEM_ZERO
+        wc_MemZero_Check(Key_kdk, sizeof(Key_kdk));
+    #endif
+        return MEMORY_E;
+    }
+    #endif
+
+    /* step 1: cmac extract */
+    ret = wc_AesCmacGenerate_ex(cmac, Key_kdk, &tag_len, z, zSz, salt, salt_len,
+                                heap, devId);
+
+    if (ret == 0) {
+        if (tag_len != WC_AES_BLOCK_SIZE) {
+            WOLFSSL_MSG_EX("KDF twostep cmac: got %d, expected %d\n",
+                           tag_len, WC_AES_BLOCK_SIZE);
+            ret = BUFFER_E;
+        }
+    }
+
+    #ifdef WOLFSSL_SMALL_STACK
+    if (cmac) {
+        XFREE(cmac, heap, DYNAMIC_TYPE_CMAC);
+        cmac = NULL;
+    }
+    #endif /* WOLFSSL_SMALL_STACK */
+
+    /* step 2: cmac expand with SP 800-108 PRF.
+     * If AES-128-CMAC, AES-192-CMAC, or AES-256-CMAC is used in the
+     * randomness extraction step, then only AES-128-CMAC is used in the
+     * key-expansion step.*/
+    if (ret == 0) {
+        ret = wc_KDA_KDF_PRF_cmac(Key_kdk, kdk_len, fixedInfo, fixedInfoSz,
+                                  output, outputSz, WC_CMAC_AES,
+                                  heap, devId);
+    }
+
+    /* always force zero the intermediate key derivation key. */
+    ForceZero(Key_kdk, sizeof(Key_kdk));
+#ifdef WOLFSSL_CHECK_MEM_ZERO
+    wc_MemZero_Check(Key_kdk, sizeof(Key_kdk));
+#endif
+
+    return ret;
+}
+
+/**
+ * \brief Performs the KDF PRF as specified in SP800-108r1.
+ * At the moment, only AES-CMAC counter mode (section 4.1) is
+ * implemented. This implementation uses a 32 bit counter.
+ *
+ * \param [in]  Kin       The input keying material.
+ * \param [in]  KinSz     The size of the input keying material.
+ * \param [in]  fixedInfo The fixed information to be included in the KDF.
+ * \param [in]  fixedInfo Sz The size of the fixed information.
+ * \param [out] Kout      The output keying material.
+ * \param [in]  KoutSz    The desired size of the output key.
+ * \param [in]  type      The type of cmac.
+ * \param [in]  heap      The heap hint.
+ * \param [in]  devId     The device id.
+ *
+ * \return 0 if the KDF operation is successful.
+ * \return BAD_FUNC_ARG if the input parameters are invalid.
+ * \return negative error code if the KDF operation fails.
+ */
+int wc_KDA_KDF_PRF_cmac(const byte* Kin, word32 KinSz,
+                        const byte* fixedInfo, word32 fixedInfoSz,
+                        byte* Kout, word32 KoutSz, CmacType type,
+                        void * heap, int devId)
+{
+    word32 len_rem = KoutSz;
+    word32 tag_len = WC_AES_BLOCK_SIZE;
+    word32 counter = 1; /* init counter to 1, from SP800-108r1 section 4.1 */
+    #ifdef WOLFSSL_SMALL_STACK
+    Cmac * cmac = NULL;
+    #else
+    Cmac   cmac[1];
+    #endif /* WOLFSSL_SMALL_STACK */
+    byte   counterBuf[4];
+    int    ret = 0;
+
+    /* screen out bad args. */
+    if (Kin == NULL || Kout == NULL) {
+        return BAD_FUNC_ARG;
+    }
+
+    if (fixedInfoSz > 0 && fixedInfo == NULL) {
+        return BAD_FUNC_ARG;
+    }
+
+    if (KoutSz == 0) {
+        return BAD_FUNC_ARG;
+    }
+
+    /* Only AES-CMAC PRF supported at this time. */
+    if (type != WC_CMAC_AES) {
+        return BAD_FUNC_ARG;
+    }
+
+    #ifdef WOLFSSL_SMALL_STACK
+    cmac = (Cmac*)XMALLOC(sizeof(Cmac), heap, DYNAMIC_TYPE_CMAC);
+    if (cmac == NULL) {
+        return MEMORY_E;
+    }
+    #endif
+
+    while (len_rem >= WC_AES_BLOCK_SIZE) {
+        int cmac_inited = 0;
+        /* cmac in place in block size increments */
+        c32toa(counter, counterBuf);
+        #ifdef WOLFSSL_DEBUG_KDF
+        WOLFSSL_MSG_EX("wc_KDA_KDF_PRF_cmac: in place: "
+                       "len_rem = %d, i = %d", len_rem, counter);
+        #endif /* WOLFSSL_DEBUG_KDF */
+
+        ret = wc_InitCmac_ex(cmac, Kin, KinSz, WC_CMAC_AES, NULL, heap, devId);
+
+        if (ret == 0) {
+            cmac_inited = 1;
+            ret = wc_CmacUpdate(cmac, counterBuf, sizeof(counterBuf));
+        }
+
+        if (ret == 0 && fixedInfoSz > 0) {
+            ret = wc_CmacUpdate(cmac, fixedInfo, fixedInfoSz);
+        }
+
+        if (ret == 0) {
+            ret = wc_CmacFinalNoFree(cmac, &Kout[KoutSz - len_rem], &tag_len);
+
+            if (tag_len != WC_AES_BLOCK_SIZE) {
+                WOLFSSL_MSG_EX("wc_KDA_KDF_PRF_cmac: got %d, expected %d\n",
+                               tag_len, WC_AES_BLOCK_SIZE);
+                ret = BUFFER_E;
+            }
+        }
+
+        if (cmac_inited)
+            (void)wc_CmacFree(cmac);
+
+        if (ret != 0) { break; }
+
+        len_rem -= WC_AES_BLOCK_SIZE;
+        ++counter;
+    }
+
+    if (ret == 0 && len_rem) {
+        /* cmac the last little bit that wouldn't fit in a block size. */
+        byte rem[WC_AES_BLOCK_SIZE];
+        int cmac_inited = 0;
+        XMEMSET(rem, 0, sizeof(rem));
+    #ifdef WOLFSSL_CHECK_MEM_ZERO
+        wc_MemZero_Add("wc_KDA_KDF_PRF_cmac rem", rem, sizeof(rem));
+    #endif
+        c32toa(counter, counterBuf);
+
+        #ifdef WOLFSSL_DEBUG_KDF
+        WOLFSSL_MSG_EX("wc_KDA_KDF_PRF_cmac: last little bit: "
+                       "len_rem = %d, i = %d", len_rem, counter);
+        #endif /* WOLFSSL_DEBUG_KDF */
+
+        ret = wc_InitCmac_ex(cmac, Kin, KinSz, WC_CMAC_AES, NULL, heap, devId);
+
+        if (ret == 0) {
+            cmac_inited = 1;
+            ret = wc_CmacUpdate(cmac, counterBuf, sizeof(counterBuf));
+        }
+
+        if (ret == 0 && fixedInfoSz > 0) {
+            ret = wc_CmacUpdate(cmac, fixedInfo, fixedInfoSz);
+        }
+
+        if (ret == 0) {
+            ret = wc_CmacFinalNoFree(cmac, rem, &tag_len);
+
+            if (tag_len != WC_AES_BLOCK_SIZE) {
+                WOLFSSL_MSG_EX("wc_KDA_KDF_PRF_cmac: got %d, expected %d\n",
+                               tag_len, WC_AES_BLOCK_SIZE);
+                ret = BUFFER_E;
+            }
+        }
+
+        if (ret == 0) {
+            XMEMCPY(&Kout[KoutSz - len_rem], rem, len_rem);
+        }
+
+        ForceZero(rem, sizeof(rem));
+    #ifdef WOLFSSL_CHECK_MEM_ZERO
+        wc_MemZero_Check(rem, sizeof(rem));
+    #endif
+        if (cmac_inited)
+            (void)wc_CmacFree(cmac);
+    }
+
+    #ifdef WOLFSSL_SMALL_STACK
+    if (cmac) {
+        XFREE(cmac, heap, DYNAMIC_TYPE_CMAC);
+        cmac = NULL;
+    }
+    #endif /* WOLFSSL_SMALL_STACK */
+
+    if (ret != 0) {
+        ForceZero(Kout, KoutSz);
+    }
+
+    return ret;
+}
+#endif /* HAVE_CMAC_KDF */
 
 #endif /* NO_KDF */

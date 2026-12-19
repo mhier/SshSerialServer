@@ -40,9 +40,10 @@ or submodule) and the exact validated versions: `SPEC-001-03`.
 
 Exactly **one** `user_settings.h` configures wolfSSL/wolfSSH and is used by both
 libraries; any additional copy is a defect. The required defines (TLS/DTLS off,
-Curve25519 KEX, Ed25519, AES-GCM/CTR, HMAC-SHA2, SHA-256/512, `WOLFSSH_SCP`) are
-listed in `SPEC-001-04`. The accepted user-auth key types (`REQ-004-03`) are
-bounded by the features enabled here.
+Curve25519 KEX, Ed25519, AES-GCM/CTR, HMAC-SHA2, SHA-256/512, no SHA-1 and no
+AES-CBC (`NO_SHA`, `NO_AES_CBC`), `WOLFSSH_SCP`) are listed in
+`SPEC-001-04`. The accepted user-auth key types (`REQ-004-03`) are bounded by
+the features enabled here.
 
 ## REQ-011-05 — Kconfig tunables (Must)
 

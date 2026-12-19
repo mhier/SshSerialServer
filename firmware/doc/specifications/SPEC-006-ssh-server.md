@@ -19,7 +19,7 @@ takes effect from the next handshake.
 
 ## Dependencies
 
-- External: `wolfssl__wolfssh` (1.4.20), lwIP sockets.
+- External: `wolfssl__wolfssh` (1.6.0), lwIP sockets.
 - Internal: `netif` (listen socket, link info), `hostkey` (PEM, fingerprint),
   `keyring` (auth match), `ssh_commands`/`ssh_help` (dispatch, banner),
   `ota_scp_sink` (scp routing), `serial_bridge` (console command), `config`.

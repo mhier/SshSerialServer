@@ -136,18 +136,32 @@ extern "C" int ota_scp_sink_recv(WOLFSSH *ssh, int state, const char *basePath,
     }
 }
 
+/* wolfSSH_accept() reports a socket timeout as WS_FATAL_ERROR with the want
+ * state in wolfSSH_get_error() (and clears it for the retry). */
+static bool scp_accept_want_more(WOLFSSH *ssh, int r)
+{
+    if (r == WS_WANT_READ || r == WS_WANT_WRITE) {
+        return true;
+    }
+    if (r != WS_FATAL_ERROR) {
+        return false;
+    }
+    const int err = wolfSSH_get_error(ssh);
+    return err == WS_WANT_READ || err == WS_WANT_WRITE;
+}
+
 bool ota_scp_run(WOLFSSH *ssh, util::SshChannel &ch)
 {
     (void)ch;
     /* Drive the SCP receive session: this second wolfSSH_accept runs the
      * sink to completion (DoScpRequest), invoking ota_scp_sink_recv per
-     * state. With the 1 s socket receive timeout a stalled peer returns
-     * WS_WANT_READ/WS_WANT_WRITE instead of blocking forever; retry while
-     * feeding the watchdog, bounded (REQ-002-06). A client disconnect
-     * mid-transfer surfaces as an error here; ota_abort() releases the slot
-     * and the device stays fully operational (REQ-006-06). */
+     * state. With the 1 s socket receive timeout a stalled peer reports the
+     * want state instead of blocking forever; retry while feeding the
+     * watchdog, bounded (REQ-002-06). A client disconnect mid-transfer
+     * surfaces as an error here; ota_abort() releases the slot and the
+     * device stays fully operational (REQ-006-06). */
     s_committed = false;
-    int r = WS_WANT_READ;
+    int r = WS_SUCCESS;
     int idle_retries = 0;
     while (true) {
         r = wolfSSH_accept(ssh);
@@ -157,16 +171,14 @@ bool ota_scp_run(WOLFSSH *ssh, util::SshChannel &ch)
         if (s_committed) {
             break;
         }
-        if (r == WS_WANT_READ || r == WS_WANT_WRITE) {
-            esp_task_wdt_reset();
-            if (++idle_retries >= kScpIdleRetries) {
-                ESP_LOGW(TAG, "peer idle during the scp session; giving up");
-                break;
-            }
-            continue;
+        if (!scp_accept_want_more(ssh, r)) {
+            break;
         }
-        idle_retries = 0;
-        break;
+        esp_task_wdt_reset();
+        if (++idle_retries >= kScpIdleRetries) {
+            ESP_LOGW(TAG, "peer idle during the scp session; giving up");
+            break;
+        }
     }
 
     if (!s_committed) {

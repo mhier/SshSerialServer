@@ -28,9 +28,9 @@ Outstanding: operation on the real board (hardware bring-up).
 | `cmake/` | build bootstrap and test automation |
 | `src/` | the firmware component: all application sources (component name `src`) |
 | `header/` | the component's public headers |
-| `components/wolfssl/` | vendored wolfSSL 5.8.2 ESP-IDF component with the shared `user_settings.h` |
+| `components/wolfssl/` | vendored wolfSSL 5.9.4 ESP-IDF component with the shared `user_settings.h` |
 | `components/wolfssh/` | ESP-IDF adapter registering the wolfSSH submodule as a component |
-| `external/wolfssh/` | wolfSSH v1.4.20-stable git submodule (upstream sources) |
+| `external/wolfssh/` | wolfSSH v1.6.0-stable git submodule (upstream sources) |
 | `test/host/` | Catch2 host unit tests (standalone build, no ESP-IDF) |
 | `test/qemu/` | pytest QEMU harness, its test images and SSH keys |
 | `scripts/check_no_heap.py` | build-time check that project code allocates no heap |
@@ -98,6 +98,20 @@ The QEMU suite builds its own images under `test/qemu/build/` with the same
 build system, so it takes about twenty minutes. The port is chosen at flash
 time with `ESPPORT`; without it esptool detects the board itself. `ESPBAUD`
 sets the baud rate.
+
+## Field update
+
+An image is transferred over SSH with `scp` to the fixed destination
+`/firmware.bin` and then validated and booted (see `REQ-006-firmware-update.md`):
+
+```sh
+scp -O build/esp32serialconsole.bin console@<device>:/firmware.bin
+```
+
+`-O` is required with OpenSSH 9.0 and later: those clients use the SFTP
+protocol by default, while the wolfSSH server in the firmware has no SFTP
+subsystem and rejects the subsystem request. The `-O` flag selects the legacy
+SCP protocol.
 
 ## Where the dependencies live
 

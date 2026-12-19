@@ -106,6 +106,50 @@ private:
     int fd_;
 };
 
+/* Transient statuses: flow control, rekeying, a peer half-close or close, and
+ * the want states a socket timeout produces. */
+bool transient_status(int st)
+{
+    return st == WS_WANT_READ || st == WS_WANT_WRITE || st == WS_WINDOW_FULL ||
+           st == WS_REKEYING || st == WS_CHANNEL_CLOSED;
+}
+
+/* Channel data events: reported as the worker return value, and DoReceive()
+ * records the same code in ssh->error, so it appears in both positions. */
+bool channel_event(int st)
+{
+    return st == WS_CHAN_RXD || st == WS_EXTDATA || st == WS_EOF;
+}
+
+/* wolfSSH_worker() status check: the return names the event, the error names
+ * the transport status, and WS_FATAL_ERROR carries its cause in the error
+ * (transient on a receive timeout, fatal on a disconnect or protocol failure).
+ * Channel events and the transient statuses are not errors. */
+bool worker_status_ok(int wret, int err)
+{
+    if (wret == WS_FATAL_ERROR) {
+        return transient_status(err);
+    }
+    const bool event = wret == WS_SUCCESS || channel_event(wret) ||
+                       wret == WS_CHANNEL_CLOSED || wret == WS_REKEYING ||
+                       wret == WS_WANT_READ || wret == WS_WANT_WRITE;
+    return event && (err == WS_SUCCESS || channel_event(err) || transient_status(err));
+}
+
+/* wolfSSH_accept() reports a socket timeout as WS_FATAL_ERROR with the want
+ * state in wolfSSH_get_error() (and clears it for the retry). */
+bool accept_want_more(WOLFSSH *ssh, int r)
+{
+    if (r == WS_WANT_READ || r == WS_WANT_WRITE) {
+        return true;
+    }
+    if (r != WS_FATAL_ERROR) {
+        return false;
+    }
+    const int err = wolfSSH_get_error(ssh);
+    return err == WS_WANT_READ || err == WS_WANT_WRITE;
+}
+
 /* --- SshChannel over the wolfSSH session channel ----------------------------
  * write_stdout/write_stderr map to wolfSSH channel data / extended data;
  * read_input services the socket first (select + worker) so channel input
@@ -227,10 +271,9 @@ public:
         timeval tv = {};
         if (select(fd + 1, &readfds, nullptr, nullptr, &tv) > 0) {
             word32 last_channel = 0;
-            wolfSSH_worker(ssh_, &last_channel);
+            const int wret = wolfSSH_worker(ssh_, &last_channel);
             const int err = wolfSSH_get_error(ssh_);
-            if (err != WS_SUCCESS && err != WS_WANT_READ && err != WS_WANT_WRITE &&
-                err != WS_WINDOW_FULL && err != WS_REKEYING && err != WS_CHANNEL_CLOSED) {
+            if (!worker_status_ok(wret, err)) {
                 ESP_LOGW(TAG, "connection error during servicing: %s",
                          wolfSSH_get_error_name(ssh_) != nullptr
                              ? wolfSSH_get_error_name(ssh_)
@@ -376,9 +419,9 @@ void service_until_close(WOLFSSH *ssh, int fd)
         }
         if (sel > 0) {
             word32 last_channel = 0;
-            wolfSSH_worker(ssh, &last_channel);
+            const int wret = wolfSSH_worker(ssh, &last_channel);
             const int err = wolfSSH_get_error(ssh);
-            if (err != WS_SUCCESS && err != WS_WANT_READ && err != WS_WANT_WRITE) {
+            if (!worker_status_ok(wret, err)) {
                 break;
             }
         }
@@ -420,8 +463,8 @@ const char *handle_session(int client_fd)
     wolfSSH_SetUserAuth(ctx.get(), &public_key_auth_cb);
     wolfSSH_SetUserAuthTypes(ctx.get(), &user_auth_types_cb);
     const std::span<const std::uint8_t> pem = hostkey_pem();
-    /* WOLFSSH_FORMAT_ASN1 (PKCS#8 DER), not PEM: wolfSSH 1.4.20's PEM path
-     * calls wc_CertPemToDer(PRIVATEKEY_TYPE), which wolfSSL 5.8.2 rejects;
+    /* WOLFSSH_FORMAT_ASN1 (PKCS#8 DER), not PEM: wolfSSH's PEM path
+     * calls wc_CertPemToDer(PRIVATEKEY_TYPE), which wolfSSL rejects;
      * see the note in hostkey.cpp. */
     const int key_ret = wolfSSH_CTX_UsePrivateKey_buffer(
         ctx.get(), pem.data(), static_cast<word32>(pem.size()), WOLFSSH_FORMAT_ASN1);
@@ -446,22 +489,21 @@ const char *handle_session(int client_fd)
     wolfSSH_set_fd(session.get(), client_fd);
 
     /* Drive the handshake to completion: with the receive timeout a stalled
-     * peer makes wolfSSH_accept return WS_WANT_READ/WS_WANT_WRITE instead of
-     * blocking forever; retry while feeding the watchdog, bounded so a dead
-     * or stalled peer frees the session (REQ-002-06, REQ-003-07). */
-    int r = WS_WANT_READ;
+     * peer makes wolfSSH_accept report the want state instead of blocking
+     * forever; retry while feeding the watchdog, bounded so a dead or
+     * stalled peer frees the session (REQ-002-06, REQ-003-07). */
+    int r = WS_SUCCESS;
     int idle_retries = 0;
     bool idle_timeout = false;
-    while (r == WS_WANT_READ || r == WS_WANT_WRITE) {
+    for (;;) {
         r = wolfSSH_accept(session.get());
-        if (r == WS_WANT_READ || r == WS_WANT_WRITE) {
-            esp_task_wdt_reset();
-            if (++idle_retries >= kAcceptIdleRetries) {
-                idle_timeout = true;
-                break;
-            }
-        } else {
-            idle_retries = 0;
+        if (!accept_want_more(session.get(), r)) {
+            break;
+        }
+        esp_task_wdt_reset();
+        if (++idle_retries >= kAcceptIdleRetries) {
+            idle_timeout = true;
+            break;
         }
     }
 
@@ -521,6 +563,7 @@ const char *handle_session(int client_fd)
                 .ip = ip,
                 .port = config::kSshPort,
                 .user = config::kSshUser,
+                .crlf = true, /* shell request => the client holds a PTY */
             };
             ssh_help_render(ch, hctx);
             wolfSSH_stream_exit(session.get(), 0);
@@ -531,7 +574,9 @@ const char *handle_session(int client_fd)
         }
         service_until_close(session.get(), client_fd);
     } else {
-        const char *name = wolfSSH_ErrorToName(r);
+        /* WS_FATAL_ERROR carries its cause in the error. */
+        const char *name = (r == WS_FATAL_ERROR) ? wolfSSH_get_error_name(session.get())
+                                                 : wolfSSH_ErrorToName(r);
         ESP_LOGW(TAG, "session ended during handshake: %s", name != nullptr ? name : "?");
     }
 

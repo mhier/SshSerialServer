@@ -19,7 +19,7 @@
 #
 # cmake for wolfssl Espressif projects
 #
-# Version 5.8.0 Espressif ESP-IDF + PlatformIO integration (2)
+# Version 5.9.4 Espressif ESP-IDF + PlatformIO integration (2)
 #
 # See https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/build-system.html
 #
@@ -539,13 +539,12 @@ if ( ("${CONFIG_TARGET_PLATFORM}" STREQUAL "esp8266") OR ("${IDF_TARGET}" STREQU
 else()
     message(STATUS "Early expansion includes esp_timer: ${THIS_INCLUDE_TIMER}")
     message(STATUS "Early expansion includes driver: ${THIS_INCLUDE_DRIVER}")
-    set(THIS_ESP_TLS        "esp-tls")
+    # esp-tls is not used: TLS is compiled out (user_settings.h) and the
+    # certificate bundle path is inactive without ESP_TLS_USING_WOLFSSL.
+    set(THIS_ESP_TLS        "")
     set(THIS_INCLUDE_DRIVER "driver")
     set(THIS_INCLUDE_TIMER  "esp_timer")
     set(THIS_INCLUDE_PTHREAD "")
-    # Let the app know that we've included the esp-tls component requirement.
-    # This is critical for use the the esp-tls component. See wolfssl esp_crt_bundle.c file.
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -DWOLFSSL_CMAKE_REQUIRED_ESP_TLS=1")
 endif()
 
 if(CMAKE_BUILD_EARLY_EXPANSION)
@@ -837,19 +836,35 @@ else()
         "\"${WOLFSSL_ROOT}/src/conf.c\""
         "\"${WOLFSSL_ROOT}/src/misc.c\""
         "\"${WOLFSSL_ROOT}/src/pk.c\""
+        "\"${WOLFSSL_ROOT}/src/pk_ec.c\""         # included by pk.c
+        "\"${WOLFSSL_ROOT}/src/pk_rsa.c\""        # included by pk.c
+        "\"${WOLFSSL_ROOT}/src/ssl_api_cert.c\""   # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_api_crl_ocsp.c\"" # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_api_dtls.c\""   # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_api_ext.c\""    # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_api_hs.c\""     # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_api_pk.c\""     # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_api_rw.c\""     # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_asn1.c\""    # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_bn.c\""      # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_certman.c\"" # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_crypto.c\""  # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_ech.c\""     # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_err.c\""     # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_load.c\""    # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_misc.c\""    # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_p7p12.c\""   # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/ssl_sess.c\""    # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_sk.c\""      # included by ssl.c
+        "\"${WOLFSSL_ROOT}/src/ssl_tsp.c\""     # included by ssl.c
         "\"${WOLFSSL_ROOT}/src/x509.c\""
         "\"${WOLFSSL_ROOT}/src/x509_str.c\""
+        "\"${WOLFSSL_ROOT}/wolfcrypt/src/asn_orig.c\""     # included by asn.c
+        "\"${WOLFSSL_ROOT}/wolfcrypt/src/asn_tsp.c\""      # included by asn.c
         "\"${WOLFSSL_ROOT}/wolfcrypt/src/ext_kyber.c\""     # external non-wolfssl Kyber disabled by default
         "\"${WOLFSSL_ROOT}/wolfssl/wolfcrypt/ext_kyber.h\"" # external non-wolfssl Kyber disabled by default
         "\"${WOLFSSL_ROOT}/wolfcrypt/src/evp.c\""
+        "\"${WOLFSSL_ROOT}/wolfcrypt/src/evp_pk.c\""         # included by ssl.c
         "\"${WOLFSSL_ROOT}/wolfcrypt/src/misc.c\""
         "\"${WOLFSSL_ROOT}/wolfcrypt/src/sp_sm2_arm32.c\""
         "\"${WOLFSSL_ROOT}/wolfcrypt/src/sp_sm2_arm64.c\""

@@ -356,6 +356,15 @@ esp_err_t fan_init()
     s_hw_ok = true;
     fan_drive_apply(0); /* safe state: duty 0 */
 
+    /* Boot enables the drive with the loaded/stored setting (REQ-009-04/06):
+     * the first iterations ramp from 0 to the operating point. `fan off` is
+     * runtime only, so every reboot resumes the stored mode. */
+    if (take_lock()) {
+        s_drive_enabled = true;
+        fan_core::boot_start(s_core);
+        give_lock();
+    }
+
     if (xTaskCreateStatic(&fan_task, "fan", kTaskStackBytes / sizeof(StackType_t), nullptr,
                           kTaskPriority, s_task_stack, &s_task_tcb) == nullptr) {
         ESP_LOGW(TAG, "fan task creation failed");

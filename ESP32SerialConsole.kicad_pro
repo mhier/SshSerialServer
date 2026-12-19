@@ -626,7 +626,7 @@
       "netlist": "",
       "plot": "fab",
       "specctra_dsn": "",
-      "step": "",
+      "step": "ESP32SerialConsole.step",
       "vrml": ""
     },
     "page_layout_descr_file": ""

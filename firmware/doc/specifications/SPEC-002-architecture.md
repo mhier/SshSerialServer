@@ -52,8 +52,8 @@ base64, tokenising, `Result`); every module that needs fingerprints
 wolfSSH is the only Espressif-managed component providing an SSH *server*
 (libssh2 is client-only; libssh/Dropbear have no IDF packaging). It is
 blocking, so exactly one session is served at a time (`REQ-003-05`); the
-limitation is documented and accepted. Pinned: `wolfssl/wolfssh = 1.4.20`,
-`wolfssl/wolfssl = 5.8.2` (`SPEC-001-03`).
+limitation is documented and accepted. Pinned: `wolfssl/wolfssh = 1.6.0`,
+`wolfssl/wolfssl = 5.9.4` (`SPEC-001-03`).
 
 ### D2 - Exec commands are the only user interface
 

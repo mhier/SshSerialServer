@@ -16,6 +16,9 @@ struct HelpContext {
     std::string_view ip; /* may be empty while no address is held */
     std::uint16_t port;
     std::string_view user;
+    /* Set when the client holds a PTY (shell request): its terminal is in
+     * raw mode and needs CRLF line endings (see ssh_help_render). */
+    bool crlf = false;
 };
 
 /* Render banner + help text + the exact scp line for the current

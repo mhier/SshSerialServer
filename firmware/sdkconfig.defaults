@@ -23,3 +23,11 @@ CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=9
 
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# Unused WiFi features trimmed: the device is a station that joins a
+# WPA2-PSK network only (no softAP, no WPA-Enterprise).
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+
+# No TLS anywhere in the firmware: the mbedTLS certificate bundle is unused.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n

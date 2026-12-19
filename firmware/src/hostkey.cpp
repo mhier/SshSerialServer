@@ -5,8 +5,8 @@
  * material is ever compiled into the image (NFR-000-01).
  *
  * Storage format: the key is persisted as PKCS#8 DER and fed to wolfSSH as
- * WOLFSSH_FORMAT_ASN1, not as PEM: wolfSSH 1.4.20's PEM path calls
- * wc_CertPemToDer(PRIVATEKEY_TYPE), which the pinned wolfSSL 5.8.2 rejects
+ * WOLFSSH_FORMAT_ASN1, not as PEM: wolfSSH's PEM path calls
+ * wc_CertPemToDer(PRIVATEKEY_TYPE), which wolfSSL rejects
  * (it only accepts certificate types) - even the wolfSSH echoserver example
  * loads WOLFSSH_FORMAT_ASN1. The DER includes the public key: wolfSSH signs
  * the exchange hash with wc_ed25519_sign_msg(), which requires pubKeySet, and

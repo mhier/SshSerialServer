@@ -86,5 +86,20 @@ void ssh_help_render(util::SshChannel &ch, const HelpContext &ctx)
     append("the fingerprint with 'ssh-keygen -lf' on your workstation.\n");
 
     buf[o] = '\0';
-    ch.write_stdout(std::string_view(buf, o));
+    if (ctx.crlf) {
+        /* PTY session: the client terminal is in raw mode and does not
+         * translate LF to CRLF, so emit CRLF exactly as a real pty (ONLCR)
+         * would. Bare LF would render as a descending staircase. */
+        static char crbuf[2 * kHelpBufLen];
+        std::size_t co = 0;
+        for (std::size_t i = 0; i < o; ++i) {
+            if (buf[i] == '\n') {
+                crbuf[co++] = '\r';
+            }
+            crbuf[co++] = buf[i];
+        }
+        ch.write_stdout(std::string_view(crbuf, co));
+    } else {
+        ch.write_stdout(std::string_view(buf, o));
+    }
 }
