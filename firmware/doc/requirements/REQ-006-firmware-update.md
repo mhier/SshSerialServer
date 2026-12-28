@@ -10,8 +10,13 @@
 A firmware image is uploaded with the stock OpenSSH client:
 
 ```sh
-scp -P 22 build/esp32serialconsole.bin console@<host>:/firmware.bin
+scp -O -P 22 build/esp32serialconsole.bin console@<host>:/firmware.bin
 ```
+
+`-O` selects the legacy SCP protocol (OpenSSH 9.0 and later default to SFTP,
+which the firmware does not implement). The build provides `make ota` as a
+convenience target for the host `pvecon` (configured SSH user and port, default
+SSH identity).
 
 The server implements the SCP receiver itself (wolfSSH `WOLFSSH_SCP`, server
 side, `scp -t …` exec request). The payload is streamed to the OTA layer
@@ -83,7 +88,8 @@ boot log) and test 6 (corrupt image → abort, old image keeps running).
 ## REQ-006-07 — Update tooling requirements (Must)
 
 - Images are built by the normal IDF build (`idf.py build`), producing
-  `build/esp32serialconsole.bin`.
+  `build/esp32serialconsole.bin`; `make ota` uploads it to
+  `<user>@pvecon:/firmware.bin` with `scp -O` using the default SSH key.
 - The QEMU test helpers must be able to build a **second, distinct** image and
   place it in the other OTA slot (`esptool.py merge_bin` /
   `parttool.py write_partition`) so rollback and slot-switch behaviour can be

@@ -21,5 +21,5 @@ waiting for its implementation session.
 | [SPEC-008](SPEC-008-ota-update.md) | `REQ-006`, `REQ-002-05` | ota_update + ota_scp_sink: streaming scp into the inactive slot, validation, commit/abort, health marking |
 | [SPEC-009](SPEC-009-rpi-control.md) | `REQ-007` | rpi_control: power-cycle `restart`/`recovery` sequences, pure state machine in a dedicated task |
 | [SPEC-010](SPEC-010-serial-bridge.md) | `REQ-008` | serial_bridge: single-owner UART2 reader, history ring, console bridge with replay and client-direction escape |
-| [SPEC-011](SPEC-011-fan-control.md) | `REQ-009` | fan: LEDC/PCNT, pure PI loop, soft start, stall handling, persisted two-mode setting, pure control core |
+| [SPEC-011](SPEC-011-fan-control.md) | `REQ-009` | fan: LEDC/edge-timed tacho, pure PI loop, soft start, stall handling, persisted two-mode setting, pure control core |
 | [SPEC-012](SPEC-012-test-plan.md) | `REQ-012` | test plan: Catch2 host unit tests for the pure cores, QEMU smoke tests QEMU-01...11 + heap loop, traceability |

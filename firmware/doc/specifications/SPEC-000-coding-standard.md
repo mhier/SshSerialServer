@@ -48,7 +48,7 @@ A FreeRTOS task created dynamically by a library is likewise wrapped.
 
 Thin C++ wrappers with destructors for: the wolfSSH ctx/session, the listening
 socket, the OTA handle (abort on destruction unless explicitly committed), the
-NVS handle, the LittleFS mount, UART/LEDC/PCNT/GPIO configuration, and the
+NVS handle, the LittleFS mount, UART/LEDC/GPIO configuration, and the
 console-bridge session.
 
 No manual `cleanup:` labels and no "free everything at the end" paths: early

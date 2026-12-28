@@ -1,11 +1,13 @@
 /* fan.cpp - two-mode fan control implementation (header/fan.hpp, SPEC-011).
  *
- * LEDC PWM drive (IO21, 25 kHz), PCNT tacho (IO13, glitch-filtered edge
- * counting), the pure PI control law (src/fan_core.hpp), soft start, stall
- * handling and the NVS-persisted mode/setting. The task paces at the tacho
- * window (100 ms = 10 Hz) and never blocks the SSH task. */
+ * LEDC PWM drive (IO21, 25 kHz), PCNT tacho counting on IO13 (both edges,
+ * polled with microsecond timestamps and a period estimator), the pure PI
+ * control law (src/fan_core.hpp), soft start, stall handling and the
+ * NVS-persisted mode/setting. The task paces at the loop period (100 ms =
+ * 10 Hz) and never blocks the SSH task. */
 #include "fan.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -15,6 +17,7 @@
 #include "driver/pulse_cnt.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
+#include "esp_timer.h"
 #include "fan_core.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -59,11 +62,25 @@ fan_core::Config s_cfg = {};
 bool s_drive_enabled = false;
 bool s_hw_ok = false;
 
-/* Driver handles: created once in fan_hw_init(), live for the device
- * lifetime (there is no teardown path; reset releases them). The PCNT driver
- * allocates its handles internally - a documented SPEC-000 exception. */
+/* Tacho edge ring: the PCNT poll timer is the single producer and records
+ * edge timestamps; the fan task is the single consumer and feeds the period
+ * estimator. 64 entries cover ~190 ms at the maximum 5000 RPM edge rate, so
+ * a normal 100 ms loop never overflows it. */
+constexpr std::size_t kEdgeRingSize = 64;
+std::uint64_t s_edge_timestamps[kEdgeRingSize] = {};
+std::atomic<std::uint32_t> s_edge_head{0};
+std::atomic<std::uint32_t> s_edge_tail{0};
+/* Period estimator, owned by the fan task (reset in fan_init()). */
+fan_core::TachoEstimator s_tacho;
+
+/* PCNT handles (created once in fan_hw_init; static lifetime) and the poll
+ * timer that timestamps edge-count changes. The PCNT driver allocates its
+ * handles internally - a documented SPEC-000 exception. */
 pcnt_unit_handle_t s_pcnt_unit = nullptr;
 pcnt_channel_handle_t s_pcnt_chan = nullptr;
+esp_timer_handle_t s_tacho_timer = nullptr;
+
+void tacho_poll_cb(void *);
 
 bool take_lock()
 {
@@ -112,13 +129,15 @@ bool fan_hw_init()
         return false;
     }
 
-    /* PCNT: edge counting with a ~1 us glitch filter (covers the R3/R7/D2/D3
-     * conditioning); rising edges only, pulses_per_rev from Kconfig. */
+    /* PCNT: hardware edge counting on both edges with a 1 us glitch filter.
+     * The hardware filter covers the R3/R7/D2/D3 conditioning; the count is
+     * polled by a 1 ms timer, which timestamps each edge without any GPIO
+     * interrupt (no CPU interrupt storm on a noisy tacho line). */
     pcnt_unit_config_t unit_cfg = {};
     unit_cfg.low_limit = -32768;
     unit_cfg.high_limit = 32767;
     unit_cfg.intr_priority = 0;
-    unit_cfg.flags.accum_count = 1;
+    unit_cfg.flags.accum_count = 0;
     if (pcnt_new_unit(&unit_cfg, &s_pcnt_unit) != ESP_OK) {
         ESP_LOGE(TAG, "pcnt unit create failed");
         return false;
@@ -136,8 +155,9 @@ bool fan_hw_init()
         ESP_LOGE(TAG, "pcnt channel create failed");
         return false;
     }
+    /* Both edges count: the 50 % duty tacho gives two timestamps per pulse. */
     if (pcnt_channel_set_edge_action(s_pcnt_chan, PCNT_CHANNEL_EDGE_ACTION_INCREASE,
-                                     PCNT_CHANNEL_EDGE_ACTION_HOLD) != ESP_OK) {
+                                     PCNT_CHANNEL_EDGE_ACTION_INCREASE) != ESP_OK) {
         ESP_LOGE(TAG, "pcnt edge action failed");
         return false;
     }
@@ -145,7 +165,59 @@ bool fan_hw_init()
         ESP_LOGE(TAG, "pcnt start failed");
         return false;
     }
+    esp_timer_create_args_t timer_args = {};
+    timer_args.callback = &tacho_poll_cb;
+    timer_args.name = "fan_tacho";
+    if (esp_timer_create(&timer_args, &s_tacho_timer) != ESP_OK) {
+        ESP_LOGE(TAG, "tacho poll timer create failed");
+        return false;
+    }
+    if (esp_timer_start_periodic(s_tacho_timer, config::kFanTachoPollUs) != ESP_OK) {
+        ESP_LOGE(TAG, "tacho poll timer start failed");
+        return false;
+    }
     return true;
+}
+
+/* Poll the PCNT count at the configured interval. A count change records one
+ * edge timestamp; a count larger than one in a poll window means noise or a
+ * missed poll and is discarded, so a noisy line cannot corrupt the estimate
+ * or starve the CPU. */
+void tacho_poll_cb(void *)
+{
+    int count = 0;
+    if (s_pcnt_unit == nullptr || pcnt_unit_get_count(s_pcnt_unit, &count) != ESP_OK) {
+        return;
+    }
+    if (count == 0) {
+        return;
+    }
+    if (pcnt_unit_clear_count(s_pcnt_unit) != ESP_OK || count != 1) {
+        return;
+    }
+    const std::uint64_t now = static_cast<std::uint64_t>(esp_timer_get_time());
+    const std::uint32_t head = s_edge_head.load(std::memory_order_relaxed);
+    const std::uint32_t next = (head + 1u) & (kEdgeRingSize - 1u);
+    if (next == s_edge_tail.load(std::memory_order_acquire)) {
+        return; /* ring full: drop the edge rather than corrupt older entries */
+    }
+    s_edge_timestamps[head] = now;
+    s_edge_head.store(next, std::memory_order_release);
+}
+
+void tacho_drain_edges()
+{
+    std::uint32_t tail = s_edge_tail.load(std::memory_order_relaxed);
+    for (;;) {
+        const std::uint32_t head = s_edge_head.load(std::memory_order_acquire);
+        if (tail == head) {
+            break;
+        }
+        const std::uint64_t timestamp = s_edge_timestamps[tail];
+        tail = (tail + 1u) & (kEdgeRingSize - 1u);
+        s_tacho.on_edge(timestamp);
+    }
+    s_edge_tail.store(tail, std::memory_order_release);
 }
 
 void fan_drive_apply(int duty_pct)
@@ -261,15 +333,15 @@ void fan_task(void *)
     while (true) {
         vTaskDelayUntil(&last, pdMS_TO_TICKS(config::kFanWindowMs));
 
-        /* One fresh RPM sample per iteration; read + clear per window. */
-        int pulses = 0;
-        std::int32_t rpm = 0;
-        std::uint16_t hz = 0;
-        if (s_pcnt_unit != nullptr && pcnt_unit_get_count(s_pcnt_unit, &pulses) == ESP_OK) {
-            pcnt_unit_clear_count(s_pcnt_unit);
-            rpm = fan_core::pulses_to_rpm(pulses, config::kFanWindowMs, config::kFanPulsesPerRev);
-            hz = fan_core::pulses_to_tacho_hz(pulses, config::kFanWindowMs);
-        }
+        /* One fresh estimate per iteration from the edges received since the
+         * last iteration; the period estimator runs on every edge. Draining
+         * before sampling the clock keeps every fed timestamp <= now_us. */
+        tacho_drain_edges();
+        const std::uint64_t now_us = static_cast<std::uint64_t>(esp_timer_get_time());
+        const fan_core::TachoEstimator::Estimate estimate =
+            s_tacho.estimate(now_us, config::kFanPulsesPerRev);
+        const std::int32_t rpm = estimate.rpm;
+        const std::uint16_t hz = estimate.hz;
 
         /* One locked section per iteration: read the setting and drive flag,
          * step the control law, apply the duty and publish the live state,
@@ -348,6 +420,9 @@ esp_err_t fan_init()
     load_setting();
 
 #if CONFIG_APP_FAN_ENABLE
+    s_edge_head.store(0);
+    s_edge_tail.store(0);
+    s_tacho.reset();
     if (!fan_hw_init()) {
         /* Boot step 6 is warning-only: the SSH server must stay reachable. */
         ESP_LOGW(TAG, "fan hardware init failed; fan control unavailable");

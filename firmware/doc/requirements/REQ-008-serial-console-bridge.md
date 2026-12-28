@@ -21,8 +21,14 @@
 
 ## REQ-008-02 — `console` / `serial` command (Must)
 
-- `ssh -p <port> <user>@<host> console` bridges the channel and UART2 in both
-  directions until the escape sequence or channel close.
+- The primary interactive form is `ssh -p <port> <user>@<host>` with no
+  command: OpenSSH automatically requests a PTY for a login session, keeps
+  the local terminal in raw mode and the shell request opens the bridge
+  (`REQ-005-01`). The `console` / `serial` exec command is equivalent for
+  scripts (`ssh -p <port> <user>@<host> console`); when used interactively it
+  needs `-t` (otherwise the local terminal echoes typed characters and Ctrl-C
+  terminates the local `ssh` process instead of reaching the Pi). The bridge
+  runs in both directions until the escape sequence or channel close.
 - Raw byte transparency: no CR/LF translation, no echo, no line editing, no
   banner injected into the bridged stream (the user's Pi console output is what
   the client sees).
@@ -30,7 +36,8 @@
   **before** live bytes, so the session never starts with a blank screen. That
   replay is unlabelled — no marker, no separator, no prefix (`REQ-008-07`).
 - Direction 1: bytes received on the SSH channel are written to UART2 (also
-  makes keystrokes work for the Pi's login prompt).
+  makes keystrokes work for the Pi's login prompt). Every byte except the
+  escape is forwarded unchanged, including Ctrl-C (0x03) and Ctrl-D (0x04).
 - Direction 2: bytes from UART2 are sent on the channel.
 
 ## REQ-008-03 — Non-blocking event loop (Must)

@@ -50,7 +50,7 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 
 | Verb (aliases) | Argument | Effect | Exit status | Spec |
 |---|---|---|---|---|
-| `console` (`serial`) | none | replay history, then bridge UART2 <-> channel until escape/EOF (`REQ-008`) | 0 on clean end | SPEC-010 |
+| `console` (`serial`) | none | replay history, then bridge UART2 <-> channel until escape/EOF (`REQ-008`); interactive login (`ssh ...` without a command) also runs this bridge automatically with a PTY; the exec command needs `-t` for the same raw terminal (no local password echo, Ctrl-C forwarded) | 0 on clean end | SPEC-010 |
 | `restart` | none | RPi power cycle (`REQ-007-02`) | 0; non-zero on GPIO error | SPEC-009 |
 | `recovery` | none | RPi recovery boot, power-cycle form (`REQ-007-03`) | 0; non-zero on GPIO error | SPEC-009 |
 | `status` | none | `key: value` lines per `REQ-005-05` (no `mdns` field) | 0 | below |
@@ -107,7 +107,8 @@ Pure `key: value` lines, one per line, no headers (2026-12-12 decision), so
 ## Help text (`REQ-005-01`, `REQ-005-06`)
 
 Generated from the command table: the banner (hostname, version, IP) and the
-`ssh` invocation form, every command with a one-line description in table
+`ssh` invocation form, the hint that `ssh` without a command opens the
+interactive console, every command with a one-line description in table
 order, the exact `scp` command line for the current port/user/hostname with
 the validated/rejected notes, and the hint to verify the host key via
 `hostkey fp` out of band. The literal banner/help wording is fixed by
@@ -118,4 +119,5 @@ the validated/rejected notes, and the hint to verify the host key via
 - Host (`SPEC-012`): tokenising, case-insensitive verbs, whitespace
   tolerance, quote stripping for `key add`, length cap, unknown sub-command.
 - QEMU-03 (help output, `status`, exit statuses, every former menu action in
-  exec form), QEMU-04 (key commands), QEMU-10 (fan commands).
+  exec form, pty-req accepted with `ssh -tt`), QEMU-04 (key commands), QEMU-10
+  (fan commands).

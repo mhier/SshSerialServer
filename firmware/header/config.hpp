@@ -41,6 +41,7 @@ constexpr int kFanPwmHz = CONFIG_APP_FAN_PWM_HZ;
 constexpr int kFanPwmDutyBits = CONFIG_APP_FAN_PWM_DUTY_BITS;
 constexpr int kFanPulsesPerRev = CONFIG_APP_FAN_PULSES_PER_REV;
 constexpr std::uint32_t kFanWindowMs = static_cast<std::uint32_t>(CONFIG_APP_FAN_TACHO_WINDOW_MS);
+constexpr std::uint32_t kFanTachoPollUs = static_cast<std::uint32_t>(CONFIG_APP_FAN_TACHO_POLL_US);
 constexpr const char *kFanDefaultMode = CONFIG_APP_FAN_DEFAULT_MODE; /* "open"/"closed" */
 constexpr int kFanDefaultDutyPct = CONFIG_APP_FAN_DEFAULT_DUTY_PCT;
 constexpr std::int32_t kFanDefaultSetpointRpm = CONFIG_APP_FAN_DEFAULT_SETPOINT_RPM;

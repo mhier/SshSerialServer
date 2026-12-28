@@ -21,8 +21,9 @@
   host and generator check, ESP-IDF lookup or download, toolchain installation
   and export, the make program and PATH shim of the build directory, wolfSSH
   submodule fetch. It carries no project settings.
-- `firmware/cmake/fw_tests.cmake` - enables CTest, declares the two tests with
-  their environment and the `host-tests`, `qemu-tests` and `check` targets
+- `firmware/cmake/fw_tests.cmake` - enables CTest, declares the host test,
+  the `qemu-images` setup fixture and one CTest test per QEMU test case with
+  their environment, and the `host-tests`, `qemu-tests` and `check` targets
   (`SPEC-001-10`, `SPEC-012`). No project settings either.
 - `firmware/src/CMakeLists.txt` - the only place that enumerates project files
   and the place that sets the C++ flags:
@@ -260,10 +261,11 @@ cmake --build build         # or: cd build && make
 cd build && make test       # host unit tests + QEMU smoke tests
 cd build && make flash      # program the board
 cd build && make monitor    # UART0
+cd build && make ota        # upload the image to pvecon:/firmware.bin
 ```
 
 `make help` lists the IDF targets plus the project targets `host-tests`,
-`qemu-tests` and `size`.
+`qemu-tests`, `ota` and `size`.
 
 ### Generated layout and cache variables
 
@@ -460,23 +462,31 @@ entirely.
 
 ### Step 9 - Tests and their environment
 
-`firmware/cmake/fw_tests.cmake` keeps the present `host-tests` and `qemu-tests`
-definitions, their timeouts, working directories and the convenience targets,
-with two changes:
+`firmware/cmake/fw_tests.cmake` declares the host test, the QEMU fixture setup
+and one CTest test per QEMU test case, with timeouts, working directories and
+the convenience targets:
 
-- `qemu-tests` runs `<FW_PYTEST_EXECUTABLE> <source>/test/qemu -v`;
-- its environment is built from the resolved values instead of the configuring
-  shell: `IDF_PATH=<idf>`, `IDF_TOOLS_PATH=<tools>`,
+- `qemu-images` runs `<FW_PYTEST_EXECUTABLE> <source>/test/qemu/test_prepare.py -v`
+  as the CTest fixture setup (`FIXTURES_SETUP qemu_images`): it builds the
+  client key, the test images and the shared base flash image once;
+- every QEMU test case (for example `qemu-07-rollback`) runs its own pytest
+  node (`test_ota.py::test_rollback`) with `QEMU_USE_PREBUILT=1` and the fixture
+  requirement `FIXTURES_REQUIRED qemu_images`. A selected test therefore pulls
+  in the setup test automatically, and the cases can be run in parallel with
+  `ctest -j`;
+- the test environment is built from the resolved values instead of the
+  configuring shell: `IDF_PATH=<idf>`, `IDF_TOOLS_PATH=<tools>`,
   `IDF_PYTHON_ENV_PATH=<env python env>`, `FW_DEPS_DIR=<deps>`,
   `PATH=<exported directories>:<PATH>` and, when
   `<tools>/qemu-libs/usr/lib/x86_64-linux-gnu` exists,
   `LD_LIBRARY_PATH=<that directory>:<LD_LIBRARY_PATH>` (Espressif's QEMU links
   against the system libslirp, `SPEC-012`). The harness passes the generator
   `Unix Makefiles` and `FW_DEPS_DIR` on to the image builds, so these share the
-  installed pytest environment instead of creating one of their own.
+  installed pytest environment instead of creating one of their own;
+- the `qemu-tests` target runs all tests labelled `qemu` (`ctest -L qemu`).
 
-`include(CTest)` provides the `test` target, so `make test` runs both tests;
-`host-tests` needs no environment.
+`include(CTest)` provides the `test` target, so `make test` runs the host test,
+the setup fixture and every QEMU test case; `host-tests` needs no environment.
 
 ### Step 10 - Idempotence and repair
 
@@ -526,7 +536,9 @@ Python environment is completed in place. Nothing else is ever deleted.
   compiler and pytest;
 - `make` builds, also after `rm -rf <build>/bootloader`, and touching a project
   file re-configures without network;
-- `make test` runs the host tests and the QEMU suite with the managed pytest;
-- `make flash ESPPORT=<port>` programs the board and `make monitor` shows UART0;
+- `make test` runs the host tests and every QEMU test case with the managed
+  pytest (one CTest entry per case, parallelisable with `ctest -j`);
+- `make flash ESPPORT=<port>` programs the board, `make monitor` shows UART0 and
+  `make ota` uploads the image to `pvecon:/firmware.bin` with `scp -O`;
 - a second, empty build directory configures offline from the located
   installation.

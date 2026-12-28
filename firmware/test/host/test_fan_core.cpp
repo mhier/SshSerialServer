@@ -48,14 +48,110 @@ fan_core::State running_closed(std::int32_t setpoint, float integrator)
 
 } /* anonymous namespace */
 
-TEST_CASE("fan: RPM and tacho conversions", "[REQ-009-02]")
+TEST_CASE("fan: tacho edge-interval conversions", "[REQ-009-02]")
 {
-    /* RPM = pulses * 60000 / (window_ms * pulses_per_rev) */
-    REQUIRE(fan_core::pulses_to_rpm(17, 100, 2) == 5100);
-    REQUIRE(fan_core::pulses_to_rpm(0, 100, 2) == 0);
-    REQUIRE(fan_core::pulses_to_rpm(10, 200, 2) == 1500);
-    REQUIRE(fan_core::pulses_to_tacho_hz(10, 100) == 100);
-    REQUIRE(fan_core::pulses_to_tacho_hz(0, 100) == 0);
+    /* Pulse period = 2 * edge interval (both edges are timed). */
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_rpm(30000, 2) == 500);
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_rpm(30000, 1) == 1000);
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_rpm(150000, 2) == 100);
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_rpm(3000, 2) == 5000);
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_rpm(0, 2) == 0);
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_tacho_hz(30000) == 17);
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_tacho_hz(3000) == 167);
+    REQUIRE(fan_core::TachoEstimator::edge_interval_to_tacho_hz(0) == 0);
+}
+
+TEST_CASE("fan: tacho estimator is stable and not quantised to the sample window",
+          "[REQ-009-02]")
+{
+    /* 500 RPM with 2 pulses/rev and both edges: an edge every 30 ms. Sample
+     * at 100 ms like the control loop: the old pulse counting toggled
+     * between 300 and 600 RPM; the period estimate stays at 500. */
+    fan_core::TachoEstimator tacho;
+    tacho.reset();
+    std::uint64_t next_edge_us = 0;
+    std::uint64_t now_us = 0;
+    for (int sample = 0; sample < 10; ++sample) {
+        now_us += 100000;
+        while (next_edge_us <= now_us) {
+            tacho.on_edge(next_edge_us);
+            next_edge_us += 30000;
+        }
+        const auto estimate = tacho.estimate(now_us, 2);
+        if (sample > 0) {
+            REQUIRE(estimate.rpm == 500);
+            REQUIRE(estimate.hz == 17);
+        }
+    }
+}
+
+TEST_CASE("fan: tacho estimator averages jittered edge intervals", "[REQ-009-02]")
+{
+    fan_core::TachoEstimator tacho;
+    tacho.reset();
+    std::uint64_t now_us = 0;
+    for (int i = 0; i < 200; ++i) {
+        tacho.on_edge(now_us);
+        now_us += (i % 2 == 0) ? 29000 : 31000;
+    }
+    const auto estimate = tacho.estimate(now_us, 2);
+    REQUIRE(estimate.rpm >= 495);
+    REQUIRE(estimate.rpm <= 505);
+}
+
+TEST_CASE("fan: tacho estimator uses both edges and tolerates duty asymmetry",
+          "[REQ-009-02]")
+{
+    /* A 45 % duty pulse: 27 ms high and 33 ms low still have a 60 ms pulse
+     * period; using both edges must give 500 RPM without a duty-weighted
+     * bias. */
+    fan_core::TachoEstimator tacho;
+    tacho.reset();
+    std::uint64_t now_us = 0;
+    for (int i = 0; i < 200; ++i) {
+        tacho.on_edge(now_us);
+        now_us += (i % 2 == 0) ? 27000 : 33000;
+    }
+    const auto estimate = tacho.estimate(now_us, 2);
+    REQUIRE(estimate.rpm >= 495);
+    REQUIRE(estimate.rpm <= 505);
+}
+
+TEST_CASE("fan: tacho estimator rejects glitches", "[REQ-009-02]")
+{
+    fan_core::TachoEstimator tacho;
+    tacho.reset();
+    REQUIRE_FALSE(tacho.on_edge(0));
+    REQUIRE(tacho.on_edge(30000));
+    /* A spike 500 us after an edge is shorter than the 1 ms filter. */
+    REQUIRE_FALSE(tacho.on_edge(30500));
+    REQUIRE(tacho.on_edge(60000));
+    const auto estimate = tacho.estimate(60000, 2);
+    REQUIRE(estimate.rpm == 500);
+}
+
+TEST_CASE("fan: tacho estimator times out when edges stop", "[REQ-009-02]")
+{
+    fan_core::TachoEstimator tacho;
+    tacho.reset();
+    tacho.on_edge(0);
+    tacho.on_edge(30000);
+    REQUIRE(tacho.estimate(30000, 2).rpm == 500);
+    REQUIRE(tacho.estimate(30000 + fan_core::TachoEstimator::kSignalTimeoutUs, 2).rpm == 500);
+    REQUIRE(tacho.estimate(30000 + fan_core::TachoEstimator::kSignalTimeoutUs + 1, 2).rpm == 0);
+}
+
+TEST_CASE("fan: tacho estimator restarts after a long gap", "[REQ-009-02]")
+{
+    fan_core::TachoEstimator tacho;
+    tacho.reset();
+    tacho.on_edge(0);
+    tacho.on_edge(30000);
+    /* Fan stopped and restarted after 2 s: the gap is not a period. */
+    REQUIRE_FALSE(tacho.on_edge(2000000));
+    REQUIRE(tacho.estimate(2000000, 2).rpm == 0);
+    REQUIRE(tacho.on_edge(2030000));
+    REQUIRE(tacho.estimate(2030000, 2).rpm == 500);
 }
 
 TEST_CASE("fan: duty percent to LEDC register conversion", "[REQ-009-01]")

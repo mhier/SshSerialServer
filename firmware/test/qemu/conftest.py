@@ -37,6 +37,20 @@ SSH_USER = "console"
 BOOT_TIMEOUT_S = 60
 COMMAND_TIMEOUT_S = 60
 
+# CTest selects each QEMU test case individually and runs the qemu-images
+# fixture setup test first, which builds the images, key and base flash image.
+# The individual test processes must not rebuild or rewrite those shared
+# artefacts; without the variable (direct pytest runs) they are built on demand.
+PREBUILT = os.environ.get("QEMU_USE_PREBUILT") == "1"
+
+# Espressif QEMU's default ESP32 eFuse image (same bytes idf.py qemu uses).
+QEMU_ESP32_EFUSE = bytes.fromhex(
+    "0000000000000000000000000080000000000000000010000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "00000000000000000000000000000000000000000000000000000000"
+)
+
 # Espressif's QEMU esp32 machine does not fully reset the emulated
 # interrupt/timer state across a software reset, so the boot after
 # esp_restart() can crash in ESP-IDF startup (Guru Meditation) before
@@ -94,6 +108,10 @@ def client_key() -> Path:
     """The ephemeral Ed25519 client keypair (generated once, gitignored)."""
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     key = RUN_DIR / "id_ed25519"
+    if PREBUILT:
+        if not key.exists():
+            pytest.fail("prebuilt QEMU client key missing; run the qemu-images setup test first")
+        return key
     if not key.exists():
         subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-C",
                         "qemu-test@esp32serialconsole", "-f", str(key), "-q"],
@@ -163,6 +181,16 @@ def _build_image(name: str, seed_key_line: str, version_override: str = "",
 def images(client_key: Path, seed_key_line: str) -> dict[str, Path]:
     """All test images: v1 (default), v2 (distinct version), v2r (rollback
     test), nohist (history disabled). Returns {name: (app_bin, build_dir)}."""
+    if PREBUILT:
+        result: dict[str, tuple[Path, Path]] = {}
+        for name in ("v1", "v1norollback", "v2", "v2r", "nohist"):
+            app = BUILD_DIR / name / "esp32serialconsole.bin"
+            if not app.exists():
+                pytest.fail(f"prebuilt QEMU image {name} missing; "
+                            "run the qemu-images setup test first")
+            result[name] = (app, app.parent)
+        return result
+
     def build(name: str, version_override: str = "",
               extra_configs: list[str] | None = None) -> tuple[Path, Path]:
         app = _build_image(name, seed_key_line, version_override, extra_configs)
@@ -215,7 +243,13 @@ def flash_base(images: dict) -> Path:
     variant (see the images fixture); copied per test unless persistence is
     checked."""
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    return make_flash_image(images, "v1norollback", RUN_DIR / "flash-v1-base.bin")
+    flash = RUN_DIR / "flash-v1-base.bin"
+    if PREBUILT:
+        if not flash.exists():
+            pytest.fail("prebuilt base flash image missing; "
+                        "run the qemu-images setup test first")
+        return flash
+    return make_flash_image(images, "v1norollback", flash)
 
 
 # --- QEMU device -------------------------------------------------------------
@@ -235,19 +269,29 @@ class QemuDevice:
         self._start()
 
     def _start(self) -> None:
-        """Spawn `idf.py qemu` on the flash image and pump its output."""
+        """Start QEMU on the flash image and pump its UART0 output.
+
+        Launching qemu-system-xtensa directly (instead of `idf.py qemu`)
+        avoids an implicit make in the shared v1 build directory, so CTest
+        can run several QEMU tests in parallel."""
         RUN_DIR.mkdir(parents=True, exist_ok=True)
         self.port = _free_port()
         # Append: after a power cycle the log keeps the earlier boots.
         self._log = self.log_path.open("a" if self.log_path.exists() else "w")
+        # Per-device eFuse copy, so parallel QEMU instances never share it.
+        efuse = RUN_DIR / f"qemu-efuse-{self.name}.bin"
+        efuse.write_bytes(QEMU_ESP32_EFUSE)
         export = _idf_path() / "export.sh"
         cmd = (
-            f"source '{export}' >/dev/null 2>&1 && "
-            f"idf.py -B '{BUILD_DIR / 'v1'}' qemu "
-            f"--flash-file '{self.flash_file}' "
-            f"--qemu-extra-args '-nic user,model=open_eth,"
-            f"hostfwd=tcp::{{port}}-:22'"
-        ).format(port=self.port)
+            f"source {shlex.quote(str(export))} >/dev/null 2>&1 && "
+            f"exec qemu-system-xtensa -M esp32 -m 4M "
+            f"-drive file={shlex.quote(str(self.flash_file))},if=mtd,format=raw "
+            f"-drive file={shlex.quote(str(efuse))},if=none,format=raw,id=efuse "
+            f"-global driver=nvram.esp32.efuse,property=drive,value=efuse "
+            f"-global driver=timer.esp32.timg,property=wdt_disable,value=true "
+            f"-nographic -serial mon:stdio "
+            f"-nic user,model=open_eth,hostfwd=tcp::{self.port}-:22"
+        )
         self._proc = subprocess.Popen(
             ["bash", "-c", cmd],
             cwd=FIRMWARE_DIR,

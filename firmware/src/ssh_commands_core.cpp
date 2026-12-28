@@ -14,7 +14,7 @@ constexpr std::size_t kMaxTokens = 8;
 } /* anonymous namespace */
 
 const CommandDoc kCommandTable[] = {
-    {Verb::Console, "console | serial", "connect to the Raspberry-Pi serial console"},
+    {Verb::Console, "console | serial", "connect to the Raspberry-Pi serial console (or run ssh without a command)"},
     {Verb::Restart, "restart", "restart the Raspberry Pi"},
     {Verb::Recovery, "recovery", "restart the Raspberry Pi into recovery"},
     {Verb::Status, "status", "status (fan, network, version)"},

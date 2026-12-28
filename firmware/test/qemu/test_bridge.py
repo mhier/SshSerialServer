@@ -34,8 +34,9 @@ def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
     feed(client_key, qemu.port, payload)
 
     # console: the fed bytes arrive (replay), then the session stays open
-    # until the escape. Send a normal byte first: channel input must not end
-    # the session (the data event is not a connection error).
+    # until the escape. Send normal bytes (including Ctrl-C) first: channel
+    # input must not end the session (the data event is not a connection
+    # error; Ctrl-C belongs to the Pi, only Ctrl-] escapes).
     proc = subprocess.Popen(
         ["ssh", *ssh_args(client_key, qemu.port),
          f"console@127.0.0.1", "console"],
@@ -43,7 +44,7 @@ def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
     )
     import time
     time.sleep(3)  # let the replay arrive
-    proc.stdin.write(b"hello to the pi\r\n")
+    proc.stdin.write(b"hello \x03 to the pi\r\n")
     proc.stdin.flush()
     time.sleep(0.5)
     assert proc.poll() is None, "console session ended on normal channel input"
@@ -57,6 +58,35 @@ def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
         raise AssertionError("console session did not end on Ctrl-]")
     assert proc.returncode == 0, err.decode(errors="replace")
     assert payload in out, "bridged bytes are not byte-exact"
+    qemu.wait_for(r"bridge closed \(escape\)", timeout=30)
+
+
+def test_shell_console(qemu, client_key):  # noqa: ARG001
+    """QEMU-09: an interactive login (shell request with PTY, no exec command)
+    opens the console bridge without `-t`. Covers REQ-005-01, REQ-003-04,
+    REQ-008-02."""
+    payload = b"shell login replay\r\n"
+    feed(client_key, qemu.port, payload)
+
+    proc = subprocess.Popen(
+        ["ssh", "-tt", *ssh_args(client_key, qemu.port),
+         "console@127.0.0.1"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    import time
+    time.sleep(3)  # let the replay arrive
+    assert proc.poll() is None, "interactive login session ended early"
+    proc.stdin.write(b"\x03")  # Ctrl-C belongs to the Pi, not the bridge
+    proc.stdin.write(b"\x1d")  # Ctrl-]
+    proc.stdin.flush()
+    try:
+        out, err = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        raise AssertionError("interactive console session did not end on Ctrl-]")
+    assert proc.returncode == 0, err.decode(errors="replace")
+    assert payload in out, "replayed bytes missing in the interactive session"
     qemu.wait_for(r"bridge closed \(escape\)", timeout=30)
 
 
@@ -91,14 +121,12 @@ def test_history_replay(qemu, client_key):  # noqa: ARG001
 def test_history_disabled_blank_start(images, client_key):  # noqa: ARG001
     """QEMU-11 (second half): a CONFIG_APP_RPI_HISTORY_ENABLE=n build starts
     console blank (degraded mode, REQ-008-08)."""
-    import shutil
     import subprocess as sp
 
     from conftest import QemuDevice, RUN_DIR, make_flash_image
 
     flash = RUN_DIR / "flash-nohist.bin"
-    shutil.copyfile(make_flash_image(images, "nohist", RUN_DIR / "flash-nh-base.bin"),
-                    flash)
+    make_flash_image(images, "nohist", flash)
     dev = QemuDevice(flash, "nohist")
     dev.boot()
 

@@ -121,12 +121,47 @@ if(EXISTS "${_fw_qemu_libs}")
     list(APPEND _fw_test_env "LD_LIBRARY_PATH=${_fw_qemu_libs}:$ENV{LD_LIBRARY_PATH}")
 endif()
 
-add_test(NAME qemu-tests
-    COMMAND "${_fw_pytest}" "${CMAKE_CURRENT_LIST_DIR}/../test/qemu" -v)
-set_tests_properties(qemu-tests PROPERTIES
+# --- qemu-tests: setup fixture + one CTest test per pytest case -------------
+# The shared artefacts (client key, test images, base flash image) are built
+# once by the qemu-images fixture setup test; the individual test cases run
+# with QEMU_USE_PREBUILT=1, so they can be selected, rerun and parallelised
+# independently with `ctest -j`.
+set(_fw_qemu_dir "${CMAKE_CURRENT_LIST_DIR}/../test/qemu")
+set(_fw_qemu_env ${_fw_test_env} "QEMU_USE_PREBUILT=1")
+
+add_test(NAME qemu-images
+    COMMAND "${_fw_pytest}" "${_fw_qemu_dir}/test_prepare.py" -v)
+set_tests_properties(qemu-images PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
     TIMEOUT 3600
-    ENVIRONMENT "${_fw_test_env}")
+    ENVIRONMENT "${_fw_test_env}"
+    FIXTURES_SETUP qemu_images
+    LABELS qemu)
+
+function(_fw_add_qemu_test name node)
+    add_test(NAME ${name}
+        COMMAND "${_fw_pytest}" "${_fw_qemu_dir}/${node}" -v)
+    set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
+        TIMEOUT 600
+        ENVIRONMENT "${_fw_qemu_env}"
+        FIXTURES_REQUIRED qemu_images
+        LABELS qemu)
+endfunction()
+
+_fw_add_qemu_test(qemu-01-boot-smoke "test_boot.py::test_boot_smoke")
+_fw_add_qemu_test(qemu-02-persistence "test_boot.py::test_persistence")
+_fw_add_qemu_test(qemu-03-ssh-auth "test_ssh.py::test_ssh_auth")
+_fw_add_qemu_test(qemu-04-key-commands "test_ssh.py::test_key_commands")
+_fw_add_qemu_test(qemu-05-scp-ota "test_ota.py::test_scp_ota")
+_fw_add_qemu_test(qemu-06-corrupt-image "test_ota.py::test_corrupt_image_and_wrong_path")
+_fw_add_qemu_test(qemu-07-rollback "test_ota.py::test_rollback")
+_fw_add_qemu_test(qemu-09-bridge-round-trip "test_bridge.py::test_bridge_round_trip")
+_fw_add_qemu_test(qemu-09-shell-console "test_bridge.py::test_shell_console")
+_fw_add_qemu_test(qemu-10-fan-setting "test_fan.py::test_fan_setting_and_persistence")
+_fw_add_qemu_test(qemu-11-history-replay "test_bridge.py::test_history_replay")
+_fw_add_qemu_test(qemu-11-history-disabled "test_bridge.py::test_history_disabled_blank_start")
+_fw_add_qemu_test(qemu-heap-stability "test_heap.py::test_heap_stability")
 
 # --- convenient entry points -----------------------------------------------
 if(BUILD_TESTING)
@@ -134,7 +169,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_CTEST_COMMAND} -R "^host-tests$" --output-on-failure
         USES_TERMINAL VERBATIM)
     add_custom_target(qemu-tests
-        COMMAND ${CMAKE_CTEST_COMMAND} -R "^qemu-tests$" --output-on-failure
+        COMMAND ${CMAKE_CTEST_COMMAND} -L qemu --output-on-failure
         USES_TERMINAL VERBATIM)
     add_custom_target(check
         COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure

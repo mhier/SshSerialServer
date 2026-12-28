@@ -24,7 +24,8 @@
  *   - interoperates with OpenSSH 9.6 and newer (verified: rsa-sha2-256/512,
  *     curve25519-sha256, aes*-gcm@openssh.com, hmac-sha2-256/512);
  *   - WOLFSSH_SCP on, WOLFSSH_SFTP off, WOLFSSH_TERM off (pty-req is accepted
- *     and ignored without terminal emulation);
+ *     and ignored without terminal emulation by the generic channel-request
+ *     callback in ssh_server);
  *   - debugging trimmed (only malloc-failure detail kept).
  * The accepted user-auth key types (REQ-004-03) are exactly the algorithms
  * enabled here.

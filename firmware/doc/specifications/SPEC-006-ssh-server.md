@@ -51,15 +51,28 @@ No other API: the module is a self-contained task.
   must satisfy `keyring_matches()` (decoded-blob comparison, no origin
   distinction). Every rejection logs the offered key type and its SHA256
   fingerprint (`REQ-003-03`).
+- `channel_req_any_cb()` - generic channel-request callback: accepts and ignores
+  `pty-req` and `window-change`, returns `WOLFSSH_REQ_UNHANDLED` for the rest so
+  the shell/exec/subsystem callbacks decide; records `pty_requested` in the
+  session context. Accepting `pty-req` matters even without `WOLFSSH_TERM`: the
+  client only puts its local terminal into raw mode after a successful PTY
+  allocation, so without it typed passwords are echoed locally and Ctrl-C kills
+  the local ssh client instead of crossing the bridge.
 - `request_loop()` - dispatches channel requests (`REQ-003-04`):
-  - no exec command + shell / interactive: prints banner + help (`ssh_help`),
-    closes the channel with exit status 0 (`REQ-005-01`);
+  - no exec command + shell / interactive with PTY (`ssh` without a command):
+    opens the console bridge (same as `console`, `REQ-005-01`, `REQ-008-02`),
+    exit status 0 on clean end;
+  - no exec command + shell / interactive without PTY: prints banner + help
+    (`ssh_help`), closes the channel with exit status 0 (`REQ-005-01`);
   - `exec` with scp (`scp -t ...`): routed to `ota_scp_run()` (SPEC-008);
     wolfSSH auto-detects the SCP command;
   - `exec`, other: `ssh_commands::dispatch()` (SPEC-007), exit status on
     close;
   - `subsystem`: always answered with failure (no SFTP);
-  - `pty-req`: accepted and ignored (no terminal emulation);
+  - `pty-req`: accepted and ignored by `channel_req_any_cb` (no terminal
+    emulation; the client terminal is in raw mode and the channel carries raw
+    bytes); OpenSSH sends it automatically for a login session (no command) and
+    with `-t` for an exec command;
   - unknown: answered with failure, never left hanging (want-reply semantics
     honoured).
 

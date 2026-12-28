@@ -2,7 +2,6 @@
 (rollback) - SPEC-012."""
 
 import re
-import shutil
 
 from conftest import (QemuDevice, RUN_DIR, make_flash_image, scp_put,  # noqa: F401
                       scp_put_ota, ssh_run, wait_after_restart)
@@ -61,7 +60,7 @@ def test_rollback(images, client_key, tmp_path):  # noqa: ARG001
     runs from app0 (`status: ota_slot`), and the v2r-only 'health marking
     DISABLED' banner must not reappear."""
     flash = RUN_DIR / "flash-rollback.bin"
-    shutil.copyfile(make_flash_image(images, "v1", RUN_DIR / "flash-rb-base.bin"), flash)
+    make_flash_image(images, "v1", flash)
 
     dev = QemuDevice(flash, "rollback-1")
     # The device is stopped in a finally block: a failing assertion must not

@@ -117,9 +117,9 @@ returns to its baseline).
 - A firmware upload over WiFi Should complete in the same order of magnitude as
   the link allows; the streaming sink must not become the bottleneck
   (bounded write sizes per callback).
-- Tacho RPM is measured over a **100 ms window (10 Hz)** and the control loop
-  runs at the **same 10 Hz** — the measurement and control periods are equal, so
-  every loop iteration consumes exactly one fresh RPM sample.
+- Tacho RPM is estimated from edge timestamps with the control loop running at
+  **10 Hz**: every loop iteration consumes a fresh estimate, and the period
+  measurement itself is not quantised to the control period.
 
 **Acceptance:** measured on hardware (bridge latency, upload duration) and
 documented in the README as measured values.
@@ -152,7 +152,7 @@ build-file edit.
 - Emulation-only switchgear (`CONFIG_APP_QEMU_TEST`,
   `CONFIG_APP_MARK_VALID_DISABLE`) must be off by default and must not
   change real-hardware behaviour. Any behaviour that can only be emulated
-  (no Wi-Fi, no GPIO matrix, no PCNT) must be explicitly listed as
+  (no Wi-Fi, no GPIO matrix, no fan/tacho GPIO timing) must be explicitly listed as
   hardware-only verification.
 - Target framework is ESP-IDF 5.x (not Arduino); managed component versions
   are pinned.

@@ -95,10 +95,21 @@ menu "ESP32SerialConsole application"
     default 2
 
   config APP_FAN_TACHO_WINDOW_MS
-    int "Fan tacho/loop window (ms)"
+    int "Fan control loop period (ms)"
     default 100
     help
-        The closed-loop period equals the tacho window (10 Hz, REQ-009-03).
+        The fan task and the closed-loop period run at this rate (10 Hz at the
+        default, REQ-009-03). The tacho period measurement runs continuously
+        from edge timestamps, independent of this period.
+
+  config APP_FAN_TACHO_POLL_US
+    int "Fan tacho PCNT poll interval (us)"
+    default 1000
+    range 500 5000
+    help
+        The PCNT hardware counts both tacho edges with its 1 us glitch filter;
+        this periodic timer reads the count and timestamps edge changes. 1 ms
+        resolves the 3 ms half period at 5000 RPM with ample margin (REQ-009-02).
 
   config APP_FAN_DEFAULT_MODE
     string "Default fan mode when nothing is stored"

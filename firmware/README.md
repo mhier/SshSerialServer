@@ -85,19 +85,40 @@ The targets of the build directory:
 | Command | Effect |
 | --- | --- |
 | `make` | build the firmware |
-| `make test` | host unit tests and QEMU smoke tests |
+| `make test` | host unit tests and all QEMU smoke tests (one CTest entry per case) |
 | `make host-tests` | host unit tests only (fast gate) |
 | `make qemu-tests` | QEMU smoke tests only |
 | `make check` | same as `make test` |
 | `make size` | built image sizes |
 | `make flash ESPPORT=<port>` | program the board (default port detection when unset) |
 | `make monitor ESPPORT=<port>` | UART0 monitor, with backtrace decoding |
+| `make ota` | upload the built image to `pvecon:/firmware.bin` over scp (default SSH key; `-O`) |
 | `make help` | all targets |
 
 The QEMU suite builds its own images under `test/qemu/build/` with the same
-build system, so it takes about twenty minutes. The port is chosen at flash
-time with `ESPPORT`; without it esptool detects the board itself. `ESPBAUD`
-sets the baud rate.
+build system. The setup test `qemu-images` builds the shared images, key and
+base flash image once; each test case is a separate CTest test (`qemu-01-boot-smoke`,
+`qemu-07-rollback`, ...) that depends on it. They can therefore be selected and
+rerun individually, for example `ctest -R qemu-07-rollback`, and run in
+parallel with `ctest -j$(nproc)`. The port is chosen at flash time with
+`ESPPORT`; without it esptool detects the board itself. `ESPBAUD` sets the baud
+rate.
+
+## Serial console
+
+Log in without a command. OpenSSH requests a PTY automatically for an
+interactive login, which keeps the local terminal in raw mode: no local echo,
+password prompts stay hidden, and Ctrl+C is forwarded to the Pi instead of
+terminating the local `ssh` client:
+
+```sh
+ssh -p 22 console@<device>
+```
+
+The `console` exec command (`ssh -p 22 console@<device> console`) gives the
+same bridge for scripts; when used interactively it needs `-t` for the raw
+terminal behaviour. The bridge ends with `Ctrl-]` or when the SSH channel
+closes.
 
 ## Field update
 
@@ -106,6 +127,13 @@ An image is transferred over SSH with `scp` to the fixed destination
 
 ```sh
 scp -O build/esp32serialconsole.bin console@<device>:/firmware.bin
+```
+
+The convenience target `make ota` runs exactly this for the host `pvecon`
+(using the configured SSH user, port and the default SSH identity):
+
+```sh
+cd build && make ota
 ```
 
 `-O` is required with OpenSSH 9.0 and later: those clients use the SFTP

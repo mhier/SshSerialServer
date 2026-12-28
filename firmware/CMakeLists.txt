@@ -17,3 +17,26 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(esp32serialconsole)
 
 include(cmake/fw_tests.cmake)
+
+# --- OTA upload over SSH (REQ-006-01) ---------------------------------------
+# 'make ota' builds the application binary and copies it to the device's fixed
+# OTA destination with the legacy SCP protocol (-O: OpenSSH 9.0+ defaults to
+# SFTP, which the firmware does not implement). The host name pvecon and the
+# default SSH identity are assumed.
+if("${CONFIG_APP_SSH_PORT}" STREQUAL "")
+    set(_fw_ota_port "22")
+else()
+    set(_fw_ota_port "${CONFIG_APP_SSH_PORT}")
+endif()
+if("${CONFIG_APP_SSH_USER}" STREQUAL "")
+    set(_fw_ota_user "console")
+else()
+    set(_fw_ota_user "${CONFIG_APP_SSH_USER}")
+endif()
+add_custom_target(ota
+    COMMAND scp -O -P ${_fw_ota_port}
+            "${CMAKE_BINARY_DIR}/esp32serialconsole.bin"
+            "${_fw_ota_user}@pvecon:/firmware.bin"
+    DEPENDS app
+    COMMENT "Uploading firmware image to ${_fw_ota_user}@pvecon:/firmware.bin"
+    USES_TERMINAL VERBATIM)

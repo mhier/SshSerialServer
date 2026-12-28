@@ -4,23 +4,29 @@
 **Status:** Draft
 
 > **Scope change (2026-11-07):** the numbered interactive menu was removed. The
-> **exec command interface is the only user interface**. A session without an
-> exec command (i.e. a plain `ssh <user>@<device>`) prints the help text — the
-> former menu's counterpart — and ends. Every former menu entry is covered by an
-> exec command (see `REQ-005-03`).
+> **exec command interface is the only user interface** for commands. An
+> interactive login (`ssh <user>@<device>` without an exec command and with a
+> PTY) opens the Raspberry Pi console bridge; the help text is printed by the
+> `help` command (or by a shell request without a PTY). Every former menu entry
+> is covered by an exec command (see `REQ-005-03`).
 
 ---
 
-## REQ-005-01 — No menu: help is printed instead (Must)
+## REQ-005-01 - Interactive login opens the console; help is a command (Must)
 
-An interactive/shell request (no exec command) prints the banner and the help
-text, then closes the channel with exit status 0:
+An interactive/shell request with a PTY (a plain `ssh <user>@<device>`): the
+client requests a PTY automatically, so the local terminal is raw and the
+session bridges the Raspberry Pi console (same as `console`, `REQ-008-02`);
+no `-t` option is needed. A shell request without a PTY (non-interactive
+script) prints the banner and help text and closes with status 0, and the
+`help` / `?` command prints the same text at any time:
 
 ```
 ESP32 Serial Console — <hostname> <version>  <ip>
 
 Commands (run with: ssh -p <port> <user>@<host> "<command>")
-  console | serial            connect to the Raspberry-Pi serial console
+Run ssh without a command for the interactive console (no -t needed).
+  console | serial            connect to the Raspberry-Pi serial console (or run ssh without a command)
   restart                     restart the Raspberry Pi
   recovery                    restart the Raspberry Pi into recovery
   status                      status (fan, network, version)
@@ -54,7 +60,7 @@ Commands are parsed from `wolfSSH_ChannelGetSessionCommand()`:
 
 | `ssh -p <port> <user>@<host> "<cmd>"` | Action |
 |---|---|
-| `console` / `serial` | bridge UART2 ↔ channel until escape/disconnect (`REQ-008`); replays the recent Pi output first (`REQ-008-07`) |
+| `console` / `serial` | bridge UART2 <-> channel until escape/disconnect (`REQ-008`); replays the recent Pi output first (`REQ-008-07`); interactive `ssh` without a command is equivalent (`REQ-005-01`) |
 | `restart` | pulse the RPi power button (`REQ-007`) |
 | `recovery` | assert BOOT_SEL, pulse power, release (`REQ-007`) |
 | `status` | version, uptime, link state, IP, RSSI or eth link, fan RPM/duty |
@@ -87,7 +93,7 @@ The removed menu must not leave any action unreachable. Proof of coverage:
 | 4) Status (fan, network, version) | `status` |
 | 5) Set fan speed (persisted) | `fan <rpm>` (closed loop) / `fan duty <pct>` (open loop) / `fan on` / `fan off` |
 | 6) Manage authorized SSH keys (list / add / remove) | `key list` / `key add` / `key remove` / `key clear` |
-| 7) Help / firmware update instructions | `help` (and the no-exec-command session, `REQ-005-01`); the `scp` line is part of the help text |
+| 7) Help / firmware update instructions | `help` (or a no-command session without a PTY, `REQ-005-01`); the `scp` line is part of the help text |
 | 0) Quit | `exit` / `quit`, or simply ending the `ssh` invocation |
 
 Additional commands that had no menu entry: `hostkey fp`, `hostkey regen`,
@@ -136,6 +142,7 @@ therefore contain:
 
 - the banner (hostname, version, IP) and the `ssh` invocation form,
 - every command with a one-line description, in the order of `REQ-005-02`,
+  including the hint to invoke the interactive console with `ssh -t`,
 - the exact `scp` command line for the current port/user/hostname, with the
   notes that updates are validated and that the device keeps running if the
   image is rejected,

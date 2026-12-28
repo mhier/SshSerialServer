@@ -65,6 +65,7 @@ namespace {
  * Passed to the wolfSSH callbacks; lives on the session handler's stack. */
 struct SessionCtx {
     bool shell_requested = false;
+    bool pty_requested = false;
     std::string_view exec_command; /* view into the wolfSSH-owned buffer */
     char session_fingerprint[util::kFingerprintMaxLen] = {};
     bool have_session_key = false;
@@ -368,8 +369,37 @@ extern "C" int user_auth_types_cb(WOLFSSH *ssh, void *ctx)
  * The callbacks only record the request; dispatch happens after
  * wolfSSH_accept returns. Returning non-zero rejects the request (the
  * want-reply semantics are honoured: wolfSSH answers with failure, never
- * leaves the client hanging). pty-req is accepted and ignored by wolfSSH
- * itself (no WOLFSSH_TERM: the request falls through to a success reply). */
+ * leaves the client hanging). pty-req is accepted through the generic
+ * channel-request callback even though WOLFSSH_TERM is off: the client must
+ * believe it holds a PTY, otherwise it keeps its local terminal in cooked
+ * mode (local echo of passwords, Ctrl-C killing the client instead of being
+ * forwarded to the Raspberry Pi). No terminal emulation is done, and
+ * window-change is accepted and ignored for the same reason. */
+bool request_is(const byte *type, word32 type_size, const char *name)
+{
+    const std::size_t name_len = std::strlen(name);
+    return type_size == name_len && std::memcmp(type, name, name_len) == 0;
+}
+
+extern "C" int channel_req_any_cb(WOLFSSH_CHANNEL *channel, const byte *type, word32 type_size,
+                                  const byte *data, word32 data_size, int want_reply, void *ctx)
+{
+    (void)channel;
+    (void)data;
+    (void)data_size;
+    (void)want_reply;
+    if (request_is(type, type_size, "pty-req")) {
+        if (ctx != nullptr) {
+            static_cast<SessionCtx *>(ctx)->pty_requested = true;
+        }
+        return WOLFSSH_REQ_ACCEPT;
+    }
+    if (request_is(type, type_size, "window-change")) {
+        return WOLFSSH_REQ_ACCEPT;
+    }
+    return WOLFSSH_REQ_UNHANDLED;
+}
+
 extern "C" int channel_req_shell_cb(WOLFSSH_CHANNEL *channel, void *ctx)
 {
     (void)channel;
@@ -473,6 +503,7 @@ const char *handle_session(int client_fd)
         close(client_fd);
         return "host-key";
     }
+    wolfSSH_CTX_SetChannelReqAnyCb(ctx.get(), &channel_req_any_cb);
     wolfSSH_CTX_SetChannelReqShellCb(ctx.get(), &channel_req_shell_cb);
     wolfSSH_CTX_SetChannelReqExecCb(ctx.get(), &channel_req_exec_cb);
     wolfSSH_CTX_SetChannelReqSubsysCb(ctx.get(), &channel_req_subsys_cb);
@@ -551,23 +582,40 @@ const char *handle_session(int client_fd)
             wolfSSH_stream_exit(session.get(), static_cast<int>(status));
             reason = "exec";
         } else if (sctx.shell_requested) {
-            /* No exec command: banner + help, then close with status 0
-             * (REQ-005-01). There is no menu. */
-            char ip[16];
-            if (!netif_get_ip_str(ip, sizeof(ip))) {
-                ip[0] = '\0';
+            if (sctx.pty_requested) {
+                /* Interactive login session (ssh without an exec command):
+                 * OpenSSH requests a PTY automatically, so the local terminal
+                 * is raw and the bridge can run without `-t` (REQ-005-01,
+                 * REQ-008-02). */
+                if (!uart_reader_ready()) {
+                    ch.write_stderr("console unavailable: the UART history reader is not running\n");
+                    wolfSSH_stream_exit(session.get(), 1);
+                    reason = "shell";
+                } else {
+                    BridgeResult result = BridgeResult::Eof;
+                    serial_bridge_run(ch, result);
+                    wolfSSH_stream_exit(session.get(), 0);
+                    reason = "shell-console";
+                }
+            } else {
+                /* No exec command and no PTY: print the help text and close
+                 * with status 0 (REQ-005-01). There is no menu. */
+                char ip[16];
+                if (!netif_get_ip_str(ip, sizeof(ip))) {
+                    ip[0] = '\0';
+                }
+                const HelpContext hctx = {
+                    .hostname = config::kHostname,
+                    .version = config::kVersion,
+                    .ip = ip,
+                    .port = config::kSshPort,
+                    .user = config::kSshUser,
+                    .crlf = false,
+                };
+                ssh_help_render(ch, hctx);
+                wolfSSH_stream_exit(session.get(), 0);
+                reason = "shell";
             }
-            const HelpContext hctx = {
-                .hostname = config::kHostname,
-                .version = config::kVersion,
-                .ip = ip,
-                .port = config::kSshPort,
-                .user = config::kSshUser,
-                .crlf = true, /* shell request => the client holds a PTY */
-            };
-            ssh_help_render(ch, hctx);
-            wolfSSH_stream_exit(session.get(), 0);
-            reason = "shell";
         } else {
             wolfSSH_stream_exit(session.get(), 0);
             reason = "no-request";

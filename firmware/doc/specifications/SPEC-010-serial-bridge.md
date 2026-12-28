@@ -91,7 +91,9 @@ sustained: ~120 B per 10 ms poll vs 4096 B capacity, `REQ-008-08`).
   **only on channel -> UART2 input bytes** (2026-12-12 decision): replayed
   and live Pi output is never scanned, so a 0x1D inside the history simply
   displays and cannot end the session. On escape the bridge terminates and
-  the session exits like any finished exec command.
+  the session exits like any finished exec command. Every other input byte,
+  including Ctrl-C (0x03), is forwarded unchanged to UART2; `ssh -t` keeps the
+  client terminal raw so these bytes arrive instead of acting locally.
 - Other terminations: channel close/EOF, SSH disconnect, UART error,
   watchdog condition (`REQ-008-04`).
 - Exit: log `bridge closed (<reason>)` on UART0 (never UART2); the bridge

@@ -17,15 +17,31 @@
 
 ## REQ-009-02 — Tachometer measurement (Must)
 
-- `TACHO` = IO13 (Kconfig) via **PCNT** edge counting.
-- PCNT edge counting over a **100 ms measurement window → 10 Hz sample rate**
-  (`CONFIG_APP_FAN_TACHO_WINDOW_MS`, default 100).
-- `RPM = pulses_per_window · (60000 / window_ms) / pulses_per_rev`; with the
-  100 ms default and 2 pulses/rev that is `pulses_per_window · 300`
-  (equivalently `f_pulse / 2 · 60`). Pulses per revolution is a Kconfig option
-  with default 2.
-- A debounce/glitch filter (PCNT filter value) is applied because the tacho
-  input has D2/D3 clamps and a 1 nF option (C4, DNP) at the board level.
+- `TACHO` = IO13 (Kconfig) via **PCNT** hardware counting **both edges**
+  (`pos` and `neg` edge action increase) with a 1 us hardware glitch filter.
+  A periodic poll timer (`CONFIG_APP_FAN_TACHO_POLL_US`, default 1 ms) reads
+  the count and records a microsecond timestamp (`esp_timer_get_time()`) for
+  each single-edge change; there is no GPIO interrupt, so a noisy tacho line
+  cannot cause an interrupt storm. Both edges are used because the tacho
+  signal is a square wave whose consecutive edges delimit half a pulse period.
+- The pulse period is derived from the interval between consecutive edges:
+  `pulse_period = 2 * edge_interval`. A time-weighted moving average of
+  consecutive edge intervals (tau = 500 ms) uses the extra information of both
+  edges and averages out duty-cycle asymmetry over time. With `pulses_per_rev`
+  (Kconfig, default 2) `RPM = 60000000 / (2 * edge_interval_us * pulses_per_rev)`
+  and `f_pulse = 1000000 / (2 * edge_interval_us)`.
+- The measurement is independent of the **100 ms control-loop sample period**
+  (`CONFIG_APP_FAN_TACHO_WINDOW_MS`, default 100): edges update the period
+  estimator continuously and the control loop reads a fresh estimate each
+  iteration. The RPM is therefore not quantised to the sample window and does
+  not jump between whole-pulse counts at a constant fan speed (about 1 RPM
+  resolution).
+- Filtering: the PCNT hardware filters pulses shorter than 1 us; a poll
+  count larger than one (noise or a missed poll) is discarded; the estimator
+  additionally ignores edge intervals shorter than 1 ms (a 5000 RPM fan has
+  a 3 ms half period, so there is ample margin). A gap longer than 1 s is
+  treated as a stop/restart and discards the previous average; 500 ms without
+  an edge reports 0 RPM / 0 Hz (stall input).
 - RPM is exposed in `status` together with the measured pulse frequency.
 
 ## REQ-009-03 — Two operating modes: open loop and closed loop (Must)
@@ -45,18 +61,17 @@ The fan has exactly **two modes**, and the mode is part of the persisted setting
   unavailable).
 - **Closed loop** uses the **PI** controller (no derivative term, decision
   2026-12-12):
-  - **loop rate 10 Hz — identical to the tacho sample rate**
-    (`CONFIG_APP_FAN_LOOP_HZ`, default 10, derived from / equal to the measurement
-    window). One iteration = one new RPM sample; no interpolation between samples
-    and no control action without a fresh measurement;
+  - **loop rate 10 Hz** (`CONFIG_APP_FAN_TACHO_WINDOW_MS`, default 100 ms); one
+    iteration consumes one fresh estimate of the continuously updated period
+    measurement and takes no control action without it;
   - setpoint in RPM; `CONFIG_APP_FAN_DEFAULT_RPM` (**500 RPM**) is used when the
     closed-loop mode is entered without an explicit value;
   - **anti-windup** on the integrator (clamp and stop integrating when the output
     is saturated);
   - control gains and the loop period are Kconfig options with documented defaults
-    from the first hardware bring-up. The loop period and the tacho window are the
-    same value, so a slow/tall fan motor that cannot respond within 100 ms is
-    stabilised by the controller gains, not by a faster loop.
+    from the first hardware bring-up. The loop period is independent of the
+    tacho period measurement, so a slow/tall fan motor that cannot respond
+    within 100 ms is stabilised by the controller gains, not by a faster loop.
 - **Duty clamps apply in both modes:** the steady/operating duty is clamped to
   **0.05 … 0.90** (`CONFIG_APP_FAN_DUTY_MIN/MAX`), so neither mode can command an
   operating point that would stall the LC/PNP drive or overspeed beyond the
@@ -157,8 +172,9 @@ where the fan task itself is disabled (`CONFIG_APP_FAN_ENABLE=n`, `REQ-009-07`).
   100 ms), feeding the task watchdog (`REQ-002-06`); it must not block the SSH
   task.
 - `CONFIG_APP_FAN_ENABLE=n` builds the task out (used by QEMU test builds,
-  because PCNT and the GPIO matrix are not emulated); the module still compiles,
-  the persisted mode/duty/setpoint are still loaded/stored/reported, and `fan …`
+  because PCNT and the GPIO matrix are not emulated); the module still
+  compiles, the persisted mode/duty/setpoint are still loaded/stored/reported,
+  and `fan ...`
   commands answer "fan drive disabled in this build" while still accepting the
   setting.
 - GPIO pins are still driven to a safe (0 duty) state when the task is disabled.

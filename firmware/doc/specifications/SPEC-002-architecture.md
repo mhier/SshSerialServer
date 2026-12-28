@@ -60,8 +60,9 @@ limitation is documented and accepted. Pinned: `wolfssl/wolfssh = 1.6.0`,
 The numbered menu was removed (2026-11-07 scope change, `REQ-005`): every
 action is one `ssh <host> "<command>"` invocation. Sessions are stateless
 between commands, every action is scriptable in exactly the way a human uses
-it, and there is no prompt loop to maintain. A session without an exec
-command prints the help text and closes (`REQ-005-01`).
+it, and there is no prompt loop to maintain. An interactive login (no exec
+command with a PTY) opens the Raspberry Pi console bridge; a no-command
+session without a PTY prints the help text and closes (`REQ-005-01`).
 
 ### D3 - Flat keyring with one lockout invariant
 
@@ -94,10 +95,10 @@ build-time Kconfig choice compiles only the selected backend.
 ### D7 - Fan: two persisted modes, pure PI closed loop
 
 Open loop (fixed duty) is the first-boot default; closed loop is a PI
-controller at 10 Hz, identical to the tacho sample rate (`REQ-009-03`). No
-derivative term (2026-12-12 decision): the derivative of a 2-pulse-per-rev
-tacho at 10 Hz is noise-dominated, and pure PI keeps the host-testable core
-minimal. Gains are placeholders tuned at hardware bring-up.
+controller at 10 Hz, sampling the continuously updated tacho period estimate
+(`REQ-009-03`). No derivative term (2026-12-12 decision): the derivative of a
+2-pulse-per-rev tacho estimate is noise-dominated, and pure PI keeps the
+host-testable core minimal. Gains are placeholders tuned at hardware bring-up.
 
 ### D8 - UART2: one reader, two rings
 
@@ -140,7 +141,7 @@ distinct image (`REQ-002-07`, `SPEC-001-08`).
 Everything emulatable (boot, persistence, SSH, keys, OTA, rollback, bridge
 logic with a stub transport, fan command surface with the task disabled) is
 covered by QEMU tests (`SPEC-012`); everything not emulatable (Wi-Fi, GPIO
-matrix, PCNT, real pin behaviour) is an explicit hardware-checklist item
+matrix, fan/tacho GPIO timing, real pin behaviour) is an explicit hardware-checklist item
 (`REQ-012-03`). Pure cores are unit-tested on the host without any target
 (`REQ-009-08`).
 
@@ -211,6 +212,7 @@ tunables); WDT timeout 9 s (2026-12-12 decision).
 |---|---|---|---|
 | keyring table | SSH task (key commands) | SSH task (auth) | none needed (single session, single task) |
 | fan setting, control state (PI, drive flag) and live state | fan task (control), SSH task (fan commands) | fan task (control), SSH task (status) | small mutex over all three |
+| tacho edge timestamps | tacho poll timer (PCNT, 1 ms) | fan task | lock-free SPSC ring (64 entries) |
 | history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
 | bridge forward ring | uart_reader task | SSH task (bridge loop) | lock-free SPSC, fixed 4096 B |
 | host key PEM | SSH task (`hostkey regen`) | SSH task (session start) | none needed (same task) |
@@ -241,7 +243,7 @@ task. No task ever blocks indefinitely: every wait has a timeout
 | bridge forward ring | 4096 B (constexpr) |
 | keyring table | 16 entries, worst case ~12 KB (RSA-4096 blobs + comments) |
 | task stacks + TCBs | ~19.5 KB |
-| fan/OTA/control state | < 1 KB |
+| fan/OTA/control state | ~1 KB (tacho edge ring 512 B) |
 
 App image must stay below 1 310 720 B (`NFR-000-06` acceptance, `SPEC-001-09`);
 init RAM fits the ESP32 DRAM budget with wolfSSL/wolfSSH and lwIP active

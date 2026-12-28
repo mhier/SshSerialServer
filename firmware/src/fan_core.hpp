@@ -52,26 +52,129 @@ struct State {
     std::uint16_t tacho_hz = 0;
 };
 
-/* --- Conversions (REQ-009-02) ---------------------------------------------- */
+/* --- Tacho measurement (REQ-009-02) ----------------------------------------
+ * The tachometer signal is a 50 % duty square wave. Both edges are timed, so
+ * every edge ends a half pulse period; averaging consecutive edge intervals
+ * yields the pulse period without depending on the exact duty cycle. The
+ * period comes from microsecond timestamps (not from counting whole pulses in
+ * a sample window), so the RPM is neither quantised to the window nor
+ * fluctuates between adjacent counts at a constant fan speed. */
 
-/* RPM = pulses * 60000 / (window_ms * pulses_per_rev). */
-inline std::int32_t pulses_to_rpm(std::int32_t pulses, std::uint32_t window_ms, int pulses_per_rev)
+class TachoEstimator {
+public:
+    /* Smoothing time constant of the edge-interval average: about 500 ms of
+     * edges, independent of the fan speed. */
+    static constexpr std::uint32_t kAveragingTauUs = 500000;
+    /* No edge for this long means the fan is stopped / the tacho is absent. */
+    static constexpr std::uint32_t kSignalTimeoutUs = 500000;
+    /* Glitch filter: 1 ms is 6 times shorter than a 5000 RPM half period. */
+    static constexpr std::uint32_t kMinEdgeIntervalUs = 1000;
+    /* A longer gap is a stop and restart; the old average is discarded. */
+    static constexpr std::uint32_t kMaxEdgeIntervalUs = 1000000;
+
+    struct Estimate {
+        std::int32_t rpm;
+        std::uint16_t hz; /* tacho pulse frequency */
+    };
+
+    void reset();
+    /* Feed the timestamp (microseconds, monotonic) of either tacho edge.
+     * Returns true when the edge was accepted as the end of a valid interval. */
+    bool on_edge(std::uint64_t now_us);
+    /* Current estimate; zero when no valid interval exists or the signal
+     * timed out. */
+    Estimate estimate(std::uint64_t now_us, int pulses_per_rev) const;
+
+    /* Both conversions use the interval between consecutive edges: pulse
+     * period = 2 * edge interval (REQ-009-02). */
+    static std::int32_t edge_interval_to_rpm(std::uint32_t edge_interval_us,
+                                             int pulses_per_rev);
+    static std::uint16_t edge_interval_to_tacho_hz(std::uint32_t edge_interval_us);
+
+private:
+    bool have_edge_ = false;
+    bool have_interval_ = false;
+    std::uint64_t last_edge_us_ = 0;
+    float averaged_edge_interval_us_ = 0.0f;
+};
+
+inline void TachoEstimator::reset()
 {
-    if (window_ms == 0 || pulses_per_rev <= 0) {
-        return 0;
-    }
-    return static_cast<std::int32_t>(
-        (static_cast<std::int64_t>(pulses) * 60000) /
-        (static_cast<std::int64_t>(window_ms) * pulses_per_rev));
+    have_edge_ = false;
+    have_interval_ = false;
+    last_edge_us_ = 0;
+    averaged_edge_interval_us_ = 0.0f;
 }
 
-inline std::uint16_t pulses_to_tacho_hz(std::int32_t pulses, std::uint32_t window_ms)
+inline bool TachoEstimator::on_edge(std::uint64_t now_us)
 {
-    if (window_ms == 0) {
+    if (!have_edge_) {
+        have_edge_ = true;
+        last_edge_us_ = now_us;
+        return false;
+    }
+    const std::uint64_t delta = now_us - last_edge_us_;
+    if (delta < kMinEdgeIntervalUs) {
+        return false; /* glitch: keep the last accepted edge as reference */
+    }
+    last_edge_us_ = now_us;
+    if (delta > kMaxEdgeIntervalUs) {
+        have_interval_ = false; /* stopped fan restarted: start a fresh average */
+        return false;
+    }
+    const float interval = static_cast<float>(delta);
+    if (!have_interval_) {
+        averaged_edge_interval_us_ = interval;
+        have_interval_ = true;
+    } else {
+        /* Weight by the average interval, not the current one: a shorter
+         * duty-cycle half period must not get less weight than a longer one,
+         * otherwise the alternating high/low intervals bias the average. */
+        float alpha = averaged_edge_interval_us_ / static_cast<float>(kAveragingTauUs);
+        if (alpha > 1.0f) {
+            alpha = 1.0f;
+        }
+        averaged_edge_interval_us_ += alpha * (interval - averaged_edge_interval_us_);
+    }
+    return true;
+}
+
+inline TachoEstimator::Estimate TachoEstimator::estimate(std::uint64_t now_us,
+                                                         int pulses_per_rev) const
+{
+    if (!have_interval_ || now_us < last_edge_us_ ||
+        now_us - last_edge_us_ > kSignalTimeoutUs) {
+        return {0, 0};
+    }
+    std::uint32_t interval_us = static_cast<std::uint32_t>(averaged_edge_interval_us_ + 0.5f);
+    if (interval_us < kMinEdgeIntervalUs) {
+        interval_us = kMinEdgeIntervalUs;
+    }
+    return {edge_interval_to_rpm(interval_us, pulses_per_rev),
+            edge_interval_to_tacho_hz(interval_us)};
+}
+
+/* RPM = 60000000 / (2 * edge_interval_us * pulses_per_rev). */
+inline std::int32_t TachoEstimator::edge_interval_to_rpm(std::uint32_t edge_interval_us,
+                                                         int pulses_per_rev)
+{
+    if (edge_interval_us == 0 || pulses_per_rev <= 0) {
         return 0;
     }
-    return static_cast<std::uint16_t>(
-        (static_cast<std::int64_t>(pulses) * 1000) / window_ms);
+    const std::uint64_t denom = static_cast<std::uint64_t>(edge_interval_us) *
+                                static_cast<std::uint64_t>(pulses_per_rev) * 2ULL;
+    return static_cast<std::int32_t>((60000000ULL + denom / 2ULL) / denom);
+}
+
+/* Tacho pulse frequency = 1000000 / (2 * edge_interval_us). */
+inline std::uint16_t TachoEstimator::edge_interval_to_tacho_hz(std::uint32_t edge_interval_us)
+{
+    if (edge_interval_us == 0) {
+        return 0;
+    }
+    const std::uint64_t hz = (1000000ULL + edge_interval_us) /
+                             (2ULL * static_cast<std::uint64_t>(edge_interval_us));
+    return static_cast<std::uint16_t>(hz > 65535ULL ? 65535ULL : hz);
 }
 
 /* Percent duty -> LEDC duty register value for the given resolution. */

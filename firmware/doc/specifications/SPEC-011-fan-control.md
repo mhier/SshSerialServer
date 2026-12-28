@@ -1,7 +1,7 @@
 # SPEC-011 - fan (two-mode fan control)
 
 **Classes:** `FanController`, pure core `fan_core`
-**Synopsis:** LEDC PWM drive, PCNT tacho, pure PI closed loop, soft start,
+**Synopsis:** LEDC PWM drive, edge-timed tacho, pure PI closed loop, soft start,
 stall handling and the NVS-persisted mode/setting.
 **Implements:** `REQ-009-01` ... `REQ-009-08`, `NFR-000-05`.
 **Status:** Implemented (finalised 2026-12-12)
@@ -18,12 +18,12 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
 ## Dependencies
 
 - External: `esp_driver_ledc`, `esp_driver_pcnt`, `esp_driver_gpio`,
-  `nvs_flash`, FreeRTOS (static task, mutex).
+  `esp_timer`, `nvs_flash`, FreeRTOS (static task, mutex).
 - Internal: `config`, `util`.
 - Dependents: `ssh_commands` (`fan ...`), `status`.
 - Pure core `src/fan_core.hpp` (host-tested, `REQ-009-08`): PI step, clamps,
-  RPM conversion, soft-start ramp, stall state machine - explicit 100 ms
-  sample time parameter, no ESP-IDF types.
+  `TachoEstimator` (edge-interval conversions and smoothing), soft-start ramp,
+  stall state machine - explicit sample time parameter, no ESP-IDF types.
 
 ## Public interface description
 
@@ -54,10 +54,11 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
 
 ## Control law (pure core)
 
-- One fresh RPM sample per 100 ms iteration; loop period = tacho window
-  (`CONFIG_APP_FAN_TACHO_WINDOW_MS` default 100 = `CONFIG_APP_FAN_LOOP_HZ`
-  10, `REQ-009-03`); no interpolation, no control action without a fresh
-  measurement.
+- One fresh tacho estimate per 100 ms iteration; loop period
+  `CONFIG_APP_FAN_TACHO_WINDOW_MS` (default 100 ms = 10 Hz, `REQ-009-03`). The
+  tacho estimator consumes every edge timestamp as it arrives (both edges)
+  and runs continuously between loop iterations; the loop takes no control
+  action without a fresh estimate.
 - PI step: `u = Kp * e + I` with `e = setpoint_rpm - rpm`,
   `I += Ki * e * dt` (`dt` = 0.1 s); output clamped to
   `[CONFIG_APP_FAN_DUTY_MIN, CONFIG_APP_FAN_DUTY_MAX]` = `[5, 90]` %
@@ -68,7 +69,7 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
 - Defaults (placeholders, to be tuned at hardware bring-up, `REQ-009-03`):
   `CONFIG_APP_FAN_KP` = 0.05 %duty/RPM (100 RPM error -> 5 % duty),
   `CONFIG_APP_FAN_KI` = 0.02 %duty/(RPM s). **Pure PI - no derivative term**
-  (2026-12-12 decision: the derivative of a 2-pulse-per-rev tacho at 10 Hz is
+  (2026-12-12 decision: the derivative of a 2-pulse-per-rev tacho estimate is
   noise-dominated).
 - Open loop: commanded duty = the stored fixed duty; no controller, no
   integrator, no dependence on feedback; works with the tacho absent,
@@ -110,11 +111,23 @@ protect L1 (1 mH) and the BD136/BAT54C path from inrush (`NFR-000-05`).
   relation), non-inverted (high duty = fan on; the Q2/Q1 chain is
   non-inverting). `fan off` sets duty 0 and keeps the timer running for an
   instant restart (2026-12-12 decision).
-- PCNT: IO13 (`CONFIG_APP_FAN_TACHO_GPIO`), edge counting with a glitch
-  filter (~1 us, covering the R3/R7/D2/D3/C4-DNP conditioning), read + clear
-  per 100 ms window;
-  `RPM = pulses * 60000 / (window_ms * pulses_per_rev)`;
-  `CONFIG_APP_FAN_PULSES_PER_REV` default 2. `fan_rpm` and `fan_tacho_hz`
+- Tacho: IO13 (`CONFIG_APP_FAN_TACHO_GPIO`), PCNT hardware counter with
+  both edge actions increasing and a 1 us hardware glitch filter. A periodic
+  `esp_timer` poll (`CONFIG_APP_FAN_TACHO_POLL_US`, default 1 ms) reads and
+  clears the count; a single edge records `esp_timer_get_time()` into a
+  static 64-entry lock-free SPSC ring, while a count > 1 (noise or missed
+  poll) is discarded. There is no GPIO interrupt. The fan task drains the
+  ring each iteration and feeds `fan_core::TachoEstimator`. The signal is a
+  50 % duty square wave, so pulse period = 2 * edge interval; consecutive
+  edge intervals are averaged with a time-weighted moving average (tau 500 ms)
+  that uses both edges and is insensitive to duty-cycle asymmetry. Filtering:
+  the hardware filter rejects < 1 us pulses, the estimator ignores edge
+  intervals < 1 ms, a gap longer than 1 s restarts the average, and 500 ms
+  without an edge reports 0 RPM / 0 Hz. Conversions:
+  `RPM = 60000000 / (2 * edge_interval_us * pulses_per_rev)`,
+  `f_pulse = 1000000 / (2 * edge_interval_us)`;
+  `CONFIG_APP_FAN_PULSES_PER_REV` default 2. The estimate is not quantised to
+  the 100 ms loop period (~1 RPM resolution). `fan_rpm` and `fan_tacho_hz`
   appear in `status`.
 - `CONFIG_APP_FAN_ENABLE=n`: no task; IO21 driven to a safe low state; NVS
   load/store/report still work; `fan ...` commands answer "fan drive disabled
@@ -140,10 +153,12 @@ never persisted: after a reboot the stored mode runs again (`NFR-000-03`).
 ## Tests
 
 - Host (`SPEC-012`, `REQ-009-08`): proportional-only response, integral
-  windup clamp, duty/RPM conversions, soft-start ramp shape (monotonic 0 ->
-  operating point, exempt minimum, interruption), stall/retry FSM
-  (detect -> duty 0 -> wait -> restart, unbounded; open-loop no-action),
-  clamps and applied-value reporting, setpoint bounds.
+  windup clamp, edge-interval to RPM/pulse-frequency conversions, tacho
+  estimator stability (unquantised at constant speed, jitter and duty-cycle
+  asymmetry averaged, glitch filter, signal timeout, gap restart), soft-start
+  ramp shape (monotonic 0 -> operating point, exempt minimum, interruption),
+  stall/retry FSM (detect -> duty 0 -> wait -> restart, unbounded; open-loop
+  no-action), clamps and applied-value reporting, setpoint bounds.
 - QEMU-02/QEMU-10 (first-boot default open/50/`default`; `fan duty 30` ->
   restart -> open/30/`nvs`; `fan 900` -> restart -> closed/900; `fan off` +
   restart -> stored mode again; `fan duty 0` rejected; `fan duty 99` clamped

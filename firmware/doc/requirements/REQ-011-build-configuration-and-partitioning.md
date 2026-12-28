@@ -90,8 +90,10 @@ environment, passing toolchain variables) is required.
   test environment it needs and installs them **under the build directory**.
 - Only the first configure needs network access; re-configuring or building an
   existing build directory reuses what is installed.
-- `make` builds the firmware, `make test` builds and runs all automated tests,
-  `make flash` programs the board, and `make monitor` shows UART0.
+- `make` builds the firmware, `make test` builds and runs all automated tests
+  (each QEMU test case listed separately, runnable in parallel with `ctest -j`),
+  `make flash` programs the board, `make monitor` shows UART0, and `make ota`
+  uploads the image to `pvecon:/firmware.bin` using `scp -O`.
 - A missing dependency, an unsupported host or a failed download stops
   configure or build with an actionable message; it never leaves a
   half-configured tree without saying so.

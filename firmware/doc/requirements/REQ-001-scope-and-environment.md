@@ -10,7 +10,7 @@
 The firmware is a native **ESP-IDF 5.x CMake project** living in `firmware/`,
 written in **modern C++** (`.cpp`/`.hpp`, see `NFR-000-13`) with the ESP-IDF C
 APIs used natively (`esp_wifi`, `esp_eth`, `esp_netif`, `esp_ota`,
-`esp_partition`, `nvs_flash`, LEDC, PCNT, UART, LittleFS). No Arduino core,
+`esp_partition`, `nvs_flash`, LEDC, GPIO interrupts, UART, LittleFS). No Arduino core,
 no Arduino-ESP32 component, no `main/` directory, no hand-rolled C-style code.
 
 **Traceability:** project `README.md`; `NFR-000-13` / `SPEC-000` (language
@@ -29,7 +29,7 @@ rules); `SPEC-001` (build configuration).
 | Function | Signal | Pin | Electrical convention |
 |---|---|---|---|
 | Fan PWM | `FAN_PWM` | IO21 | LEDC @ 25 kHz, **high duty = fan on** (Q2/Q1 high-side PNP chain is non-inverting) |
-| Fan tacho | `TACHO` | IO13 | PCNT edge count, R7 1 k pull-up to 3.3 V, D2/D3 clamps, 2 pulses/rev |
+| Fan tacho | `TACHO` | IO13 | PCNT hardware edge count on both edges, polled with microsecond timestamps, R7 1 k pull-up to 3.3 V, D2/D3 clamps, 2 pulses/rev |
 | RPi console TX/RX | `RPI_TX`/`RPI_RX` | IO16 / IO17 | UART2, 115200 8N1, module has no PSRAM so these pins are free |
 | RPi power button | `RPI_PWR` | IO26 | Q3 BC548 open collector; **drive high = button pressed**, board supplies the pull-up |
 | RPi BOOT_SEL | `RPI_BOOT_SEL` | IO27 | 2.7 k series; **drive low = BOOT_SEL asserted** |
@@ -63,7 +63,7 @@ changes are part of this deliverable.
 ## REQ-001-06 — Roles and usage scenarios (Must)
 
 1. **Human operator**: `ssh console@<device>` → help text with the command list
-   → `ssh console@<device> console` to bridge to the RPi console, `restart`,
+   -> `ssh -t console@<device> console` to bridge to the RPi console, `restart`,
    `recovery`, `status`, `fan …`.
 2. **Automation/CI**: `ssh console@<device> <command>` with a scripted exec
    command; exit status and stdout are usable from a shell.

@@ -1,6 +1,6 @@
 /* fan.hpp - two-mode fan control (SPEC-011, module "fan").
  *
- * LEDC PWM drive, PCNT tacho, pure PI closed loop, soft start, stall handling
+ * LEDC PWM drive, PCNT both-edge tacho, pure PI closed loop, soft start, stall handling
  * and the NVS-persisted mode/setting. A single static instance; the control
  * law is the pure, host-tested core src/fan_core.hpp. */
 #pragma once

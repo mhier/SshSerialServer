@@ -53,6 +53,7 @@ void ssh_help_render(util::SshChannel &ch, const HelpContext &ctx)
     append("@");
     append(ctx.hostname.data());
     append(" \"<command>\")\n");
+    append("Run ssh without a command for the interactive console (no -t needed).\n");
 
     for (std::size_t i = 0; i < cmd_core::kCommandTableLen; ++i) {
         const cmd_core::CommandDoc &doc = cmd_core::kCommandTable[i];

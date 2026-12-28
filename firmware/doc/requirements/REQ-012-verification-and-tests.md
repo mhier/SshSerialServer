@@ -17,7 +17,7 @@
   `--qemu-extra-args` for the OpenCores NIC). Emulated features used: CPU,
   UART, NOR flash (+MMU), eFuse, RNG, AES/SHA, timers, LEDC, **OpenCores
   Ethernet**. Emulated-firmware tests therefore never rely on Wi-Fi, the GPIO
-  matrix, PCNT, RMT, I²C, I²S, SPI or USB.
+  matrix, GPIO edge interrupts, PCNT, RMT, I2C, I2S, SPI or USB.
 - Helper scripts build a **second, distinct** firmware image and merge it into
   the other OTA slot (`esptool.py merge_bin`, `parttool.py write_partition`).
 
@@ -33,7 +33,7 @@
 | 6 | Corrupt image | `scp` a truncated/garbage image → `esp_ota_abort()`, v1 keeps running | REQ-006-03 |
 | 7 | Rollback | boot a v2 built with `CONFIG_APP_MARK_VALID_DISABLE=y` → bootloader rolls back to v1 (assert rollback lines in the boot log) | REQ-006-04, REQ-002-05 |
 | 8 | eFuse sanity (optional) | `idf.py qemu efuse-burn …` / `--efuse-file` — only to sanity-check future secure-boot configuration | board has no secure boot in scope (`REQ-001-04`) |
-| 9 | Serial-bridge logic | first try IDF `uart_set_loop_back()`; if the QEMU UART does not implement it, a `CONFIG_APP_QEMU_TEST=y` stub transport feeds the bridge; assert byte-exact round trip over the SSH channel and clean `Ctrl-]` termination | REQ-008-02/04/06 |
+| 9 | Serial-bridge logic | first try IDF `uart_set_loop_back()`; if the QEMU UART does not implement it, a `CONFIG_APP_QEMU_TEST=y` stub transport feeds the bridge; assert byte-exact round trip over the SSH channel, interactive login (no exec command, automatic PTY) opening the bridge, and clean `Ctrl-]` termination | REQ-005-01, REQ-008-02/04/06 |
 | 10 | Fan mode + setting (default + persistence) | on a fresh flash image `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` stores open/30 → restart reports `open`/`30` with source `nvs`; `fan 900` stores closed/900 → restart reports `fan_mode: closed`, `fan_setpoint_rpm: 900`; `fan off` then restart reports the **stored** mode again (off is not persisted); `fan duty 0` and `fan duty 99` are rejected/clamped with the applied value reported | REQ-009-03/06 |
 | 11 | Serial history replay | with the stub transport (`CONFIG_APP_QEMU_TEST=y`) feed synthetic Pi bytes **before** any session exists → connect `console` → the previously fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds → only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build → `console` starts blank | REQ-008-07/08 |
 
@@ -51,11 +51,15 @@ README/issue tracker:
 - Wi-Fi association, reconnect after AP loss, RSSI accuracy.
 - RPi power-button pulse length and actual Pi reaction (restart, recovery
   bootloader entry) — `REQ-007`.
-- Fan PWM→tacho: closed-loop RPM accuracy against a reference, the open-loop
-  duty→RPM curve, soft-start ramp on a scope, stall detection with the fan blocked,
-  inrush into L1 — `REQ-009`.
+- Fan PWM to tacho: closed-loop RPM accuracy against a reference, tacho RPM
+  stability at constant open-loop speed (both edges, no 10 Hz/300 RPM
+  quantisation), the open-loop duty to RPM curve, soft-start ramp on a scope,
+  stall detection with the fan blocked, inrush into L1 - `REQ-009`.
 - Real `scp` over Wi-Fi and the resulting boot of the new image.
-- Real RPi console baud timing / electrical levels through `RPI_CONSOLE`.
+- Real RPi console baud timing / electrical levels through `RPI_CONSOLE`, and
+  interactive use (`ssh` without a command, automatic PTY; also
+  `ssh -t ... console`): no local echo of passwords and Ctrl-C reaches the Pi
+  instead of terminating the local ssh client.
 - Serial history on real hardware: Pi output produced while nobody is connected
   (e.g. a reboot) is still visible in the first seconds of a later `console`
   session; sustained Pi output while idle does not overflow the driver ring

@@ -52,11 +52,11 @@ The server supports, on the session channel:
 
 | Request | Behaviour |
 |---|---|
-| none + shell / interactive | prints the banner and the help text, then closes the channel (`REQ-005-01`); there is no menu |
+| none + shell / interactive | with a PTY (interactive `ssh` without a command): opens the Raspberry Pi console bridge (`REQ-005-01`, `REQ-008-02`); without a PTY: prints banner/help and closes |
 | `exec` | parses the command string from the channel request and dispatches it (`REQ-005-02`) — the only user interface |
 | `scp` (`scp -t …`) | routed to the SCP→OTA sink (`REQ-006`) |
 | `subsystem` | always refused cleanly (no SFTP); answered with failure |
-| `pty-req` | accepted and ignored (no terminal emulation; no echo of a password is ever needed) |
+| `pty-req` | accepted and ignored (no terminal emulation, but the client keeps its local terminal in raw mode so passwords are not echoed locally and Ctrl-C is forwarded as a byte, not sent to the local ssh process); OpenSSH requests it automatically for an interactive login without a command |
 
 Request-want-reply semantics are honoured: an unknown/unsupported request is
 answered with failure, never left hanging.

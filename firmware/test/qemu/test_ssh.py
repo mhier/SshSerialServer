@@ -27,6 +27,13 @@ def test_ssh_auth(qemu, client_key):  # noqa: ARG001
     help_out = ssh_run(client_key, qemu.port, "help").stdout
     assert "ESP32 Serial Console" in help_out
     assert "scp -P" in help_out, "the scp line is part of the help text"
+    assert "ssh without a command" in help_out, "the interactive console hint is part of the help text"
+
+    # The pty-req must be accepted (REQ-003-04): the interactive console relies
+    # on the client keeping its local terminal in raw mode.
+    pty_help = ssh_run(client_key, qemu.port, "help", extra_opts=["-tt"])
+    assert pty_help.returncode == 0, pty_help.stderr
+    assert "PTY allocation request failed" not in pty_help.stderr, pty_help.stderr
 
     # A wrong key is rejected.
     wrong = client_key.with_name("wrong_key")
