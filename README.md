@@ -37,7 +37,7 @@ layout* below). Schematic and layout are **in sync**: both carry the same **36 p
 | Serial interface | J6 `RPI_CONSOLE` (3-pin: GND, TX, RX) |
 | Raspberry-Pi expansion | J7 `RPI_PWR_BTN` (Q3 `BC548` open-collector, R8 2.7k), J8 `RPI_BOOT_SEL` (R9 2.7k), J9 1×06 `EXT` → `EXT1–EXT4` **direct, no series resistors** (DNP) |
 | Program / Reset | J1 `PROG` (6-pin), J4 `RESET`, R4/R5 10k pull-ups, C9 1 µ |
-| Tacho conditioning | R3 1k (series), **R7 1k (pull-up to +3.3 V)**, C4 1n, D2/D3 `BAT41` clamps → U1.16 / IO13 |
+| Tacho conditioning | R3 1k (series), **R7 1k (pull-up to +3.3 V, on `TACHO_RAW`)**, C4 1n, D2/D3 `BAT41` clamps → U1.16 / IO13 |
 
 ## Connectors
 
@@ -186,11 +186,16 @@ PC-fan tachometer output is **open-collector, 2 pulses per revolution** (per the
 Intel *4-Wire PWM Controlled Fans* spec, rev 1.3: "Motherboard will have a pull up
 to 12 V, maximum 12.6 V"). The host must therefore supply the pull-up:
 
-* **R7 1 kΩ to +3.3 V** pulls the `TACHO` node high (3.3 mA sink, within the fan's
-  5 mA limit). The fan-side node (J3 → R3) is named `TACHO_RAW`, the conditioned node
-  (R3 → IO13) is `TACHO`.
-* R3 1 kΩ in series + C4 1 nF low-pass (τ = 1 kΩ × 1 nF = **1 µs**) + D2/D3 `BAT41`
-  clamps to +3.3 V / GND protect IO13.
+* **R7 1 k to +3.3 V** pulls the fan-side node `TACHO_RAW` (J3 -> R3 pin 1) high
+  (3.3 mA sink, within the fan's 5 mA limit).
+* R3 1 k in series between `TACHO_RAW` and the conditioned node `TACHO`
+  (R3 pin 2 -> IO13); D2/D3 `BAT41` clamps to +3.3 V / GND and C4 1 nF (DNP)
+  low-pass (tau = 1 k x 1 nF = **1 us**) sit on `TACHO`.
+* **The pull-up must be on the fan side of R3.** With R7 on `TACHO` (the ESP side)
+  R3 and R7 form a 1:1 divider while the fan's open-collector pulls low, leaving only
+  about 1.7 V at IO13. That is between V_IL,max = 0.825 V and V_IH,min = 2.475 V,
+  inside the ESP32 input undefined region, so the PCNT sees no edges. With R7 on
+  `TACHO_RAW`, IO13 swings to about 0.2 V (V_CE,sat) at low and 3.3 V at high.
 * **D2/D3 = `BAT41`** (DO-35 through-hole: 100 V / 100 mA per diode, 2 pF, VRRM 100 V;
   the SMD equivalent `BAT41Z` in SOD-123 is 200 mA / 3 pF). The clamp only ever carries
   µA–mA (≈ 0.9 mA even with a 10 kΩ fan-internal pull-up to 12 V), so either variant is
