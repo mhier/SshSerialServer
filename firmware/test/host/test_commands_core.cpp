@@ -172,6 +172,50 @@ TEST_CASE("parser: value-less fan sub-commands reject extra arguments",
     REQUIRE(parse("fan off").fan_sub == cmd_core::FanSub::Off);
 }
 
+TEST_CASE("parser: bare bootsel reports the state", "[REQ-007-08]")
+{
+    REQUIRE(parse("bootsel").verb == cmd_core::Verb::BootSel);
+    REQUIRE(parse("bootsel").bootsel_sub == cmd_core::BootSelSub::Report);
+    REQUIRE(parse("bootsel").error.empty());
+    REQUIRE(parse("bootsel").exit_status == 0);
+    /* Case-insensitive verb, surrounding/repeated whitespace tolerated. */
+    REQUIRE(parse("  BOOTSel  ").bootsel_sub == cmd_core::BootSelSub::Report);
+    REQUIRE(parse("\tbootsel\t").bootsel_sub == cmd_core::BootSelSub::Report);
+}
+
+TEST_CASE("parser: bootsel applies recovery and normal", "[REQ-007-08]")
+{
+    REQUIRE(parse("bootsel recovery").verb == cmd_core::Verb::BootSel);
+    REQUIRE(parse("bootsel recovery").bootsel_sub == cmd_core::BootSelSub::Recovery);
+    REQUIRE(parse("bootsel normal").bootsel_sub == cmd_core::BootSelSub::Normal);
+    REQUIRE(parse("bootsel recovery").error.empty());
+    REQUIRE(parse("bootsel normal").error.empty());
+    /* Case-insensitive sub-command, whitespace tolerated. */
+    REQUIRE(parse("  bootsel    RECOVERY  ").bootsel_sub ==
+            cmd_core::BootSelSub::Recovery);
+    REQUIRE(parse("Bootsel normal").bootsel_sub == cmd_core::BootSelSub::Normal);
+}
+
+TEST_CASE("parser: bootsel rejects an unknown sub-command with usage",
+          "[REQ-007-08]")
+{
+    const auto result = parse("bootsel bogus");
+    REQUIRE_FALSE(result.error.empty());
+    REQUIRE(result.error == "usage: bootsel [recovery|normal]");
+    REQUIRE(result.exit_status != 0);
+}
+
+TEST_CASE("parser: bootsel rejects extra arguments with usage",
+          "[REQ-007-08]")
+{
+    const auto result = parse("bootsel recovery extra");
+    REQUIRE_FALSE(result.error.empty());
+    REQUIRE(result.error == "usage: bootsel [recovery|normal]");
+    REQUIRE(result.exit_status != 0);
+    const auto two_subs = parse("bootsel recovery normal");
+    REQUIRE(two_subs.exit_status != 0);
+}
+
 TEST_CASE("parser: an RSA-4096 authorized_keys line fits the command cap",
           "[REQ-004-03][REQ-005-07]")
 {

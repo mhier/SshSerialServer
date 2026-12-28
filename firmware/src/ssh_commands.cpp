@@ -275,6 +275,28 @@ int cmd_key(util::SshChannel &ch, const cmd_core::Command &cmd)
     }
 }
 
+/* --- bootsel (REQ-007-08, SPEC-007) -------------------------------------------
+ * Manual BOOT_SEL control: one immediate GPIO write, no power action, no
+ * reboot. The state is runtime-only (mirror in rpi_control); the level is
+ * reported as one `key: value` line. */
+int cmd_bootsel(util::SshChannel &ch, const cmd_core::Command &cmd)
+{
+    if (cmd.bootsel_sub != cmd_core::BootSelSub::Report) {
+        const esp_err_t err =
+            rpi_boot_sel_set(cmd.bootsel_sub == cmd_core::BootSelSub::Recovery);
+        if (err == ESP_ERR_INVALID_STATE) {
+            err_out(ch, "a power sequence is active; BOOT_SEL is owned by the sequence");
+            return 1;
+        }
+        if (err != ESP_OK) {
+            err_out(ch, "BOOT_SEL drive failed");
+            return 1;
+        }
+    }
+    out(ch, "bootsel: %s", rpi_boot_sel_asserted() ? "recovery" : "normal");
+    return 0;
+}
+
 /* --- restart/recovery bounded wait (REQ-007-04) ------------------------------
  * Wait bounded on the sequence handle in 10 ms steps, feeding the watchdog
  * and checking the channel EOF; the reply is sent only after the sequence
@@ -384,6 +406,12 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
             return 1;
         }
         return wait_sequence(ch, "recovery", rpi_recovery());
+    case cmd_core::Verb::BootSel:
+        if (!rpi_control_ready()) {
+            err_out(ch, "rpi control unavailable (initialisation failed)");
+            return 1;
+        }
+        return cmd_bootsel(ch, cmd);
     case cmd_core::Verb::Status:
         cmd_status(ch);
         return 0;

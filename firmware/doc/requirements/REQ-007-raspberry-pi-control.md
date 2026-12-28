@@ -1,7 +1,10 @@
 # REQ-007 — Raspberry Pi Control (Power Button, BOOT_SEL)
 
 **Category:** Actuation / RPi control
-**Status:** Draft
+**Status:** Changed (2026-12-28)
+
+> **Changed (2026-12-28):** added manual BOOT_SEL control for testing and
+> graceful reboots (`bootsel recovery|normal`).
 
 ---
 
@@ -11,8 +14,9 @@
   open collector. The ESP32 drives it **high = button pressed**; the board
   supplies the pull-up. Idle and boot state = driven low (released).
 - `RPI_BOOT_SEL` = IO27 (Kconfig `CONFIG_APP_RPI_BOOT_GPIO`, default 27) via
-  2.7 kΩ: **drive low = BOOT_SEL asserted**. Idle and boot state = released
-  (high-impedance/not asserted).
+  2.7 kΩ: **drive low = BOOT_SEL asserted**. Boot state (after an ESP32 reset) =
+  released (high-impedance/not asserted); at runtime it can be asserted
+  manually via `bootsel recovery` (`REQ-007-08`).
 - Both pins are configured as outputs and driven to their safe state
   **before** any other board function is initialised.
 
@@ -97,3 +101,23 @@ with a scope/logic analyser or by observing the Pi, confirm the pulse length and
 that recovery actually enters the recovery bootloader (e.g. Pi boots from USB/
 SD with the expected indication). Requirement is satisfied by the checklist
 procedure in `REQ-012`, executed on a real board.
+
+## REQ-007-08 — Manual BOOT_SEL control (Must)
+
+`bootsel recovery` asserts `RPI_BOOT_SEL` (drive low) immediately and
+`bootsel normal` releases it (not asserted) immediately.
+
+- Neither action touches `RPI_PWR` and neither reboots the Raspberry Pi.
+- `bootsel` without an argument reports the current state.
+- Intended for testing and for graceful reboots: the operator selects recovery
+  or normal, then triggers a graceful reboot on the Pi (e.g. `shutdown -r now`
+  on the Pi console); the firmware does not issue an automatic power pulse.
+- The state is runtime-only: a manual assertion does not persist across an
+  ESP32 reset, because BOOT_SEL is released at boot (`REQ-007-01`).
+- The `restart` and `recovery` sequences override any manual state as specified
+  in `REQ-007-02` and `REQ-007-03` (`restart` ensures released; `recovery`
+  asserts and then releases BOOT_SEL itself).
+- Every transition is logged with timestamps (`boot_sel on/off`), like the
+  automated sequences (`REQ-007-04`).
+- **Verification:** hardware-only checklist item (`REQ-012-03`); QEMU does not
+  emulate the GPIO matrix.

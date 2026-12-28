@@ -40,8 +40,10 @@ public:
     virtual ~GpioSink() = default;
     /* true = button pressed (drive high; the board supplies the pull-up). */
     virtual void set_pwr(bool pressed) = 0;
-    /* true = BOOT_SEL asserted (drive low; idle is driven high). */
-    virtual void set_boot_sel(bool asserted) = 0;
+    /* true = BOOT_SEL asserted (drive low; idle is driven high); false when
+     * the line could not be driven (the implementing sink logs the failure;
+     * the state machine ignores the result). */
+    virtual bool set_boot_sel(bool asserted) = 0;
 };
 
 struct State {

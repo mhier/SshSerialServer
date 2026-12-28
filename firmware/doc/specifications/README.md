@@ -17,9 +17,9 @@ waiting for its implementation session.
 | [SPEC-004](SPEC-004-hostkey.md) | `REQ-003-02` | hostkey: Ed25519 host key generation, LittleFS persistence, fingerprint, regen |
 | [SPEC-005](SPEC-005-keyring.md) | `REQ-004` | keyring: flat key model, seed import, NVS store, validation, fingerprints, lockout invariant, pure parsing core |
 | [SPEC-006](SPEC-006-ssh-server.md) | `REQ-003` | ssh_server: wolfSSH accept loop, public-key-only auth, channel-request routing, leak-free sessions |
-| [SPEC-007](SPEC-007-command-interface.md) | `REQ-005` | command interface: the complete command/protocol reference, parser rules, `status` fields, generated help text |
+| [SPEC-007](SPEC-007-command-interface.md) | `REQ-005`, `REQ-007-08` | command interface: the complete command/protocol reference (incl. manual BOOT_SEL control), parser rules, `status` fields, generated help text |
 | [SPEC-008](SPEC-008-ota-update.md) | `REQ-006`, `REQ-002-05` | ota_update + ota_scp_sink: streaming scp into the inactive slot, validation, commit/abort, health marking |
-| [SPEC-009](SPEC-009-rpi-control.md) | `REQ-007` | rpi_control: power-cycle `restart`/`recovery` sequences, pure state machine in a dedicated task |
+| [SPEC-009](SPEC-009-rpi-control.md) | `REQ-007` | rpi_control: power-cycle `restart`/`recovery` sequences, manual BOOT_SEL control, pure state machine in a dedicated task |
 | [SPEC-010](SPEC-010-serial-bridge.md) | `REQ-008` | serial_bridge: single-owner UART2 reader, history ring, console bridge with replay and client-direction escape |
 | [SPEC-011](SPEC-011-fan-control.md) | `REQ-009` | fan: LEDC/edge-timed tacho, pure PI loop, soft start, stall handling, persisted two-mode setting, pure control core |
-| [SPEC-012](SPEC-012-test-plan.md) | `REQ-012` | test plan: Catch2 host unit tests for the pure cores, QEMU smoke tests QEMU-01...11 + heap loop, traceability |
+| [SPEC-012](SPEC-012-test-plan.md) | `REQ-012` | test plan: Catch2 host unit tests for the pure cores, QEMU smoke tests QEMU-01...11 + heap loop, traceability, manual BOOT_SEL hardware checklist |

@@ -2,9 +2,10 @@
 
 **Classes:** `RpiControl`, pure core `rpi_seq`
 **Synopsis:** non-blocking RPi power-button / BOOT_SEL sequences, implemented
-as power cycles in a dedicated task stepping a pure state machine.
-**Implements:** `REQ-007-01` ... `REQ-007-07`.
-**Status:** Implemented (finalised 2026-12-12)
+as power cycles in a dedicated task stepping a pure state machine, plus
+immediate runtime-only manual BOOT_SEL control.
+**Implements:** `REQ-007-01` ... `REQ-007-08`.
+**Status:** Changed (2026-12-28)
 
 ---
 
@@ -15,13 +16,15 @@ function is initialised (`REQ-007-01`): it drives `RPI_PWR` low (button
 released) and `RPI_BOOT_SEL` high (released; asserted = low), then creates
 the task. The task idles on a notification and runs only while a sequence is
 active; the task watchdog is subscribed for the duration of the sequence
-(`REQ-002-06`). The instance lives until reset.
+(`REQ-002-06`). The instance lives until reset. The manual BOOT_SEL state is
+a runtime-only mirror (released after `rpi_control_init()`), so every ESP32
+reset releases the line (`REQ-007-01`, `REQ-007-08`).
 
 ## Dependencies
 
 - External: `esp_driver_gpio`, FreeRTOS (static task).
 - Internal: `config` (GPIO numbers, timings), `util` (logging).
-- Dependents: `ssh_commands` (`restart`, `recovery`).
+- Dependents: `ssh_commands` (`restart`, `recovery`, `bootsel`).
 - Pure core `src/rpi_seq.hpp` (host-tested): the state machine over an
   injected clock and an injected GPIO event sink; no ESP-IDF types.
 
@@ -38,6 +41,17 @@ active; the task watchdog is subscribed for the duration of the sequence
   the exec-only model means there is no concurrent command to refuse).
 - `std::optional<SequenceHandle> rpi_recovery()` - request the recovery
   sequence.
+- `esp_err_t rpi_boot_sel_set(bool asserted)` - apply the manual BOOT_SEL
+  level immediately (`true` = asserted/drive low, `false` = released/drive
+  high); no `RPI_PWR` action and no sequence handle. Returns `ESP_OK` on
+  success, `ESP_ERR_INVALID_STATE` while a power sequence is active (manual
+  changes are refused; the sequence owns BOOT_SEL until it finishes), or a
+  GPIO error if the line could not be driven. The caller checks
+  `rpi_control_ready()` first, as for `restart`/`recovery`.
+- `bool rpi_boot_sel_asserted()` - current commanded BOOT_SEL state from the
+  runtime-only mirror (`false` = released; also `false` after init);
+  lock-free read, safe from the SSH task, including while a sequence drives
+  the line.
 - `SequenceHandle`: `bool done()`, `bool timed_out()` - atomic mirrors of the
   sequence state (written by the RPi task, read by the SSH task without a
   barrier); the SSH task polls the handle in a 10 ms loop while feeding the
@@ -45,6 +59,8 @@ active; the task watchdog is subscribed for the duration of the sequence
   is sent only after the sequence completes.
 
 User contract: no exceptions; handles are value types into a static slot.
+`rpi_boot_sel_set` is synchronous and bounded (one GPIO write and at most
+one log line); `rpi_boot_sel_asserted` is a lock-free read.
 
 ## Sequences (power-cycle form, `REQ-007-02/03` as revised 2026-12-12)
 
@@ -73,11 +89,42 @@ User contract: no exceptions; handles are value types into a static slot.
 Every transition is logged with a timestamp (`press`, `release`, `boot_sel
 on/off`) on UART0 (`REQ-007-04`).
 
+## Manual BOOT_SEL control (`REQ-007-08`)
+
+- `bootsel recovery` calls `rpi_boot_sel_set(true)` and asserts
+  `RPI_BOOT_SEL` (drive low) immediately; `bootsel normal` calls
+  `rpi_boot_sel_set(false)` and releases it (drive high) immediately.
+- Neither form touches `RPI_PWR`, starts a power sequence or reboots the Pi;
+  there is no automatic power pulse. The intended use is testing and a
+  graceful reboot initiated by the operator on the Pi (for example
+  `shutdown -r now` on the Pi console).
+- The state is runtime-only (the boolean mirror, no NVS record);
+  `rpi_control_init()` drives BOOT_SEL released at every ESP32 reset, so a
+  manual assertion never survives a reset.
+- `restart` and `recovery` override the manual state: `restart` starts by
+  driving BOOT_SEL released; `recovery` asserts it at start, holds it across
+  the power-on event and releases it at the end; a sequence timeout forces
+  both lines to their safe states (BOOT_SEL released).
+- A manual change is refused (`ESP_ERR_INVALID_STATE`) while a power sequence
+  is active. `restart`/`recovery` can continue in the background after the
+  requesting client disconnects (`REQ-007-04`), and the sequence owns
+  BOOT_SEL until it completes; the runtime mirror follows the sequence, so
+  the bare `bootsel` query always reports the current commanded level.
+- Every actual transition of the line is logged with a timestamp (`boot_sel
+  on/off`) on UART0, like the sequences (`REQ-007-04`); an idempotent request
+  that asks for the current level performs no transition and logs nothing.
+- Manual control writes the GPIO from the calling (SSH) task: one
+  non-blocking write with no sequence wait and no watchdog subscription.
+
 ## Internal interface description
 
 - `void rpi_seq_step(rpi_seq::State &, std::uint32_t now_ms, GpioSink &)` -
-  the pure step function (host-tested); `GpioSink` is a one-method interface
+  the pure step function (host-tested); `GpioSink` exposes the two lines
   (`set_pwr(bool)`, `set_boot_sel(bool)`) so tests run without hardware.
+- `GpioSink::set_boot_sel(bool)` is the single write path for the line (both
+  sequences and manual control): it drives the GPIO, updates the runtime
+  mirror and logs the timestamped `boot_sel on/off` transition when the
+  commanded state changes.
 
 ## Private function description
 
@@ -100,14 +147,27 @@ on/off`) on UART0 (`REQ-007-04`).
 - `RPI_BOOT_SEL` idle is driven high (deterministic release, asserted =
   low); the hardware checklist verifies the idle level against the Pi's input
   biasing (`REQ-001-07`).
+- Manual BOOT_SEL control (`REQ-007-08`) is a direct GPIO write from the
+  SSH command handler through the same sink, not a sequence: no task
+  round-trip, runtime-only state, and the single-sequence guard keeps a
+  sequence's BOOT_SEL ownership deterministic. The operator triggers the
+  Pi reboot (for example `shutdown -r now`); the firmware never pulses power
+  for `bootsel`.
 - All timings and GPIO numbers are Kconfig options (`REQ-007-05`,
-  `SPEC-001-05`); the GPIO matrix is not emulated in QEMU, so behaviour is a
-  hardware-checklist item (`REQ-007-07`).
+  `SPEC-001-05`); the GPIO matrix is not emulated in QEMU, so power-sequence
+  and manual-BOOT_SEL behaviour are hardware-checklist items
+  (`REQ-007-07`, `REQ-007-08`).
 
 ## Tests
 
 - Host (`SPEC-012`): `rpi_seq` transition and timing vectors on a fake clock
-  (hold/wait/settle boundaries, ordering, single-sequence guard).
+  (hold/wait/settle boundaries, ordering, single-sequence guard); a sequence
+  start overrides a previously asserted/released manual BOOT_SEL state
+  (`restart` releases, `recovery` asserts and then releases)
+  (`REQ-007-02/03/04/08`).
 - QEMU: none (no GPIO matrix).
 - Hardware checklist: pulse lengths, actual Pi reaction (restart, recovery
-  bootloader entry), idle levels (`REQ-007-07`, `REQ-012-03`).
+  bootloader entry), idle levels, and manual BOOT_SEL control
+  (`bootsel recovery`/`normal` levels and no power pulse, graceful Pi reboot
+  into recovery/normal, release after an ESP32 reset) (`REQ-007-07/08`,
+  `REQ-012-03`).

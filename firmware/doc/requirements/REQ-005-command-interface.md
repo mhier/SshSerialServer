@@ -1,7 +1,10 @@
 # REQ-005 — Command Interface (Exec Commands and Help)
 
 **Category:** User interface / CLI
-**Status:** Draft
+**Status:** Changed (2026-12-28)
+
+**Changed (2026-12-28):** added `bootsel recovery|normal` for manual BOOT_SEL
+control (`REQ-007-08`).
 
 > **Scope change (2026-11-07):** the numbered interactive menu was removed. The
 > **exec command interface is the only user interface** for commands. An
@@ -29,6 +32,7 @@ Run ssh without a command for the interactive console (no -t needed).
   console | serial            connect to the Raspberry-Pi serial console (or run ssh without a command)
   restart                     restart the Raspberry Pi
   recovery                    restart the Raspberry Pi into recovery
+  bootsel recovery|normal     assert/release BOOT_SEL without rebooting the Pi
   status                      status (fan, network, version)
   fan [<rpm>|auto [<rpm>]]     show/set closed-loop RPM setpoint (persisted)
   fan duty <pct> | open [<pct>]  show/set open-loop fixed duty (persisted)
@@ -63,6 +67,8 @@ Commands are parsed from `wolfSSH_ChannelGetSessionCommand()`:
 | `console` / `serial` | bridge UART2 <-> channel until escape/disconnect (`REQ-008`); replays the recent Pi output first (`REQ-008-07`); interactive `ssh` without a command is equivalent (`REQ-005-01`) |
 | `restart` | pulse the RPi power button (`REQ-007`) |
 | `recovery` | assert BOOT_SEL, pulse power, release (`REQ-007`) |
+| `bootsel recovery` / `bootsel normal` | assert / release BOOT_SEL without a power action, for a graceful Pi reboot (`REQ-007-08`) |
+| `bootsel` | report the current BOOT_SEL state |
 | `status` | version, uptime, link state, IP, RSSI or eth link, fan RPM/duty |
 | `fan` | print the stored setting (mode + duty/setpoint) and the live state |
 | `fan <rpm>` / `fan auto [<rpm>]` | closed loop with the given or stored RPM setpoint (persisted, `REQ-009-06`) |

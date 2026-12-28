@@ -19,6 +19,7 @@
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "rpi_seq.hpp"
@@ -48,6 +49,21 @@ bool s_ready = false;
  * the RPi task reads it after. */
 std::atomic<bool> s_active{false};
 std::atomic<bool> s_timed_out{false};
+
+/* Runtime-only mirror of the commanded BOOT_SEL level (REQ-007-08): written
+ * by both tasks (manual control from the SSH task, sequences from the RPi
+ * task), read by the SSH task without a barrier. No NVS record: every ESP32
+ * reset releases the line via rpi_control_init(). */
+std::atomic<bool> s_boot_sel{false};
+
+/* The single BOOT_SEL write path is locked: sequences drive it from the RPi
+ * task, manual control from the SSH task, and rpi_boot_sel_set() holds the
+ * same lock across its ownership check and the write, so a manual write can
+ * neither interleave with a sequence write nor slip in while a sequence is
+ * still finishing (SPEC-009). Static binary semaphore = the mutex
+ * (SPEC-000); created in rpi_control_init(). */
+StaticSemaphore_t s_boot_sel_mutex_buffer;
+SemaphoreHandle_t s_boot_sel_mutex = nullptr;
 
 struct Slot {
     rpi_seq::State state;
@@ -91,11 +107,38 @@ public:
         ESP_LOGI(TAG, "t=%u ms: pwr %s", static_cast<unsigned>(now_ms()),
                  pressed ? "press" : "release");
     }
-    void set_boot_sel(bool asserted) override
+    /* Single write path for BOOT_SEL (sequences and manual control, SPEC-009):
+     * drives the GPIO, updates the runtime mirror and logs the timestamped
+     * transition only when the commanded state actually changes; an
+     * idempotent request performs no transition and logs nothing. Locked
+     * against the manual control path; see drive_boot_sel(). */
+    bool set_boot_sel(bool asserted) override
     {
-        gpio_set_level(static_cast<gpio_num_t>(config::kRpiBootSelGpio), asserted ? 0 : 1);
+        xSemaphoreTake(s_boot_sel_mutex, portMAX_DELAY);
+        const esp_err_t err = drive_boot_sel(asserted);
+        xSemaphoreGive(s_boot_sel_mutex);
+        return err == ESP_OK;
+    }
+
+    /* Drive the line and update the mirror; the caller holds
+     * s_boot_sel_mutex. Returns the GPIO driver result (ESP_OK also when an
+     * idempotent request needs no drive); on a failure the mirror keeps the
+     * last driven level. */
+    esp_err_t drive_boot_sel(bool asserted)
+    {
+        if (s_boot_sel.load(std::memory_order_acquire) == asserted) {
+            return ESP_OK;
+        }
+        const esp_err_t err =
+            gpio_set_level(static_cast<gpio_num_t>(config::kRpiBootSelGpio), asserted ? 0 : 1);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "boot_sel drive failed: %s", esp_err_to_name(err));
+            return err;
+        }
+        s_boot_sel.store(asserted, std::memory_order_release);
         ESP_LOGI(TAG, "t=%u ms: boot_sel %s", static_cast<unsigned>(now_ms()),
                  asserted ? "on" : "off");
+        return ESP_OK;
     }
 };
 
@@ -174,6 +217,16 @@ esp_err_t rpi_control_init()
     }
     gpio_set_level(static_cast<gpio_num_t>(config::kRpiPwrGpio), 0);
     gpio_set_level(static_cast<gpio_num_t>(config::kRpiBootSelGpio), 1);
+    s_boot_sel.store(false, std::memory_order_release);
+
+    s_boot_sel_mutex = xSemaphoreCreateBinaryStatic(&s_boot_sel_mutex_buffer);
+    if (s_boot_sel_mutex == nullptr) {
+        ESP_LOGE(TAG, "BOOT_SEL mutex creation failed");
+        return ESP_FAIL;
+    }
+    /* A static binary semaphore starts taken; give it once so it behaves
+     * like an available mutex. */
+    xSemaphoreGive(s_boot_sel_mutex);
 
     s_task = xTaskCreateStatic(&task_loop, "rpi_control",
                                kTaskStackBytes / sizeof(StackType_t), nullptr, kTaskPriority,
@@ -189,6 +242,28 @@ esp_err_t rpi_control_init()
 bool rpi_control_ready()
 {
     return s_ready;
+}
+
+esp_err_t rpi_boot_sel_set(bool asserted)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_boot_sel_mutex, portMAX_DELAY);
+    /* A power sequence owns BOOT_SEL until it finishes (SPEC-009): the check
+     * and the write share the write-path lock, so the RPi task cannot clear
+     * the ownership or drive the line in between. Manual control stays a
+     * direct GPIO write from the calling (SSH) task: no task round-trip, no
+     * watchdog subscription (REQ-007-08). */
+    const bool owned = s_active.load(std::memory_order_acquire);
+    const esp_err_t err = owned ? ESP_ERR_INVALID_STATE : s_gpio.drive_boot_sel(asserted);
+    xSemaphoreGive(s_boot_sel_mutex);
+    return err;
+}
+
+bool rpi_boot_sel_asserted()
+{
+    return s_boot_sel.load(std::memory_order_acquire);
 }
 
 std::optional<SequenceHandle> rpi_restart()

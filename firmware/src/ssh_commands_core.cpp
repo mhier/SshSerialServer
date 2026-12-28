@@ -17,6 +17,7 @@ const CommandDoc kCommandTable[] = {
     {Verb::Console, "console | serial", "connect to the Raspberry-Pi serial console (or run ssh without a command)"},
     {Verb::Restart, "restart", "restart the Raspberry Pi"},
     {Verb::Recovery, "recovery", "restart the Raspberry Pi into recovery"},
+    {Verb::BootSel, "bootsel recovery|normal", "assert/release BOOT_SEL without rebooting the Pi"},
     {Verb::Status, "status", "status (fan, network, version)"},
     {Verb::Fan, "fan [<rpm>|auto [<rpm>]]", "show/set closed-loop RPM setpoint (persisted)"},
     {Verb::Fan, "fan duty <pct> | open [<pct>]", "show/set open-loop fixed duty (persisted)"},
@@ -119,6 +120,8 @@ Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_com
         c.verb = Verb::Restart;
     } else if (util::iequals(verb_tok, "recovery")) {
         c.verb = Verb::Recovery;
+    } else if (util::iequals(verb_tok, "bootsel")) {
+        c.verb = Verb::BootSel;
     } else if (util::iequals(verb_tok, "status")) {
         c.verb = Verb::Status;
     } else if (util::iequals(verb_tok, "fan")) {
@@ -147,6 +150,25 @@ Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_com
     }
 
     switch (c.verb) {
+    case Verb::BootSel: {
+        /* Bare "bootsel" reports; the sub-command is exactly one token. */
+        if (n == 1) {
+            c.bootsel_sub = BootSelSub::Report;
+            break;
+        }
+        const std::string_view sub = tokens[1];
+        if (n != 2) {
+            return err("usage: bootsel [recovery|normal]");
+        }
+        if (util::iequals(sub, "recovery")) {
+            c.bootsel_sub = BootSelSub::Recovery;
+        } else if (util::iequals(sub, "normal")) {
+            c.bootsel_sub = BootSelSub::Normal;
+        } else {
+            return err("usage: bootsel [recovery|normal]");
+        }
+        break;
+    }
     case Verb::Fan: {
         if (n == 1) {
             c.fan_sub = FanSub::Show;

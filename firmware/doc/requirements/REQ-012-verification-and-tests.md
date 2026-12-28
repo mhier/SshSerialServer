@@ -1,7 +1,10 @@
 # REQ-012 — Verification: QEMU Smoke Tests and Hardware Checklist
 
 **Category:** Verification / test
-**Status:** Changed (2026-12-12)
+**Status:** Changed (2026-12-28)
+
+> **Changed (2026-12-28):** added manual BOOT_SEL control to the hardware
+> checklist (`REQ-007-08`).
 
 ---
 
@@ -51,6 +54,11 @@ README/issue tracker:
 - Wi-Fi association, reconnect after AP loss, RSSI accuracy.
 - RPi power-button pulse length and actual Pi reaction (restart, recovery
   bootloader entry) — `REQ-007`.
+- Manual BOOT_SEL control: `bootsel recovery` / `bootsel normal` changes the
+  BOOT_SEL level without a power pulse; with BOOT_SEL in recovery a graceful Pi
+  reboot (`shutdown -r now` on the Pi console) enters the recovery bootloader,
+  and with normal it returns to the normal OS; after an ESP32 reset BOOT_SEL is
+  released — `REQ-007-08`.
 - Fan PWM to tacho: closed-loop RPM accuracy against a reference, tacho RPM
   stability at constant open-loop speed (both edges, no 10 Hz/300 RPM
   quantisation), the open-loop duty to RPM curve, soft-start ramp on a scope,

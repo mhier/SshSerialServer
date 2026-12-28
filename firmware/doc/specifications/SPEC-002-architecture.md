@@ -5,7 +5,7 @@
 runtime life cycle, task model, concurrency model and external protocols.
 **Implements:** `NFR-000-08`, `NFR-000-09` (module structure and portability);
 design reference for all module specs.
-**Status:** Implemented (finalised 2026-12-12)
+**Status:** Changed (2026-12-28)
 
 ---
 
@@ -36,7 +36,7 @@ design reference for all module specs.
 | ssh_help | `ssh_help.hpp` | banner + generated help text | SPEC-007 |
 | ota_scp_sink | `ota_scp_sink.hpp` | SCP receive session wired to the OTA sink | SPEC-008 |
 | ota_update | `ota_update.hpp` | esp_ota lifecycle, health marking | SPEC-008 |
-| rpi_control | `rpi_control.hpp` | RPi power-button / BOOT_SEL sequences | SPEC-009 |
+| rpi_control | `rpi_control.hpp` | RPi power-button / BOOT_SEL sequences, manual BOOT_SEL control | SPEC-009 |
 | serial_bridge | `serial_bridge.hpp` | UART2 reader, history ring, console bridge | SPEC-010 |
 | fan | `fan.hpp` | fan drive, tacho, PI loop, persisted setting | SPEC-011 |
 
@@ -116,6 +116,10 @@ stepping a pure state machine at 10 ms, so the SSH task stays watchdog-fed
 and disconnect-aware while a sequence runs (`REQ-007-04`). Rationale: a short
 press only shuts a running Pi down; the power cycle also recovers a hung Pi
 and works from any Pi state. Accepted trade-off: no clean shutdown (SD wear).
+Manual BOOT_SEL control (`bootsel recovery|normal`, `REQ-007-08`) is not a
+sequence: the command drives the line immediately from the SSH task and
+keeps the state runtime-only (released at boot); `restart`/`recovery`
+override it, and manual changes are refused while a sequence is active.
 
 ### D10 - Static storage, RAII, static tasks
 
@@ -150,7 +154,9 @@ matrix, fan/tacho GPIO timing, real pin behaviour) is an explicit hardware-check
 ### Boot (`app_main`, boot step order per `REQ-002-01`)
 
 The RPi control GPIO safe states and task are set up before any other board
-function is initialised (`REQ-007-01`; SPEC-009). Then, in order:
+function is initialised (`REQ-007-01`; SPEC-009). The safe states include
+BOOT_SEL released, so the manual BOOT_SEL state never survives an ESP32
+reset (`REQ-007-08`). Then, in order:
 
 1. NVS init (erase+retry on `NO_FREE_PAGES`/`NEW_VERSION_FOUND`), then keyring
    load / seed import when empty (`REQ-004-01`; SPEC-005).
@@ -215,6 +221,7 @@ tunables); WDT timeout 9 s (2026-12-12 decision).
 | tacho edge timestamps | tacho poll timer (PCNT, 1 ms) | fan task | lock-free SPSC ring (64 entries) |
 | history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
 | bridge forward ring | uart_reader task | SSH task (bridge loop) | lock-free SPSC, fixed 4096 B |
+| BOOT_SEL runtime state | rpi_control task (sequences), SSH task (`bootsel`) | SSH task (`bootsel`) | atomic bool mirror; manual changes refused while a sequence is active |
 | host key PEM | SSH task (`hostkey regen`) | SSH task (session start) | none needed (same task) |
 
 Only the SSH task touches wolfSSH objects; the bridge runs inside the SSH

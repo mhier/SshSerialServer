@@ -53,3 +53,19 @@ std::optional<SequenceHandle> rpi_restart();
 /* Request the recovery-boot sequence (BOOT_SEL asserted while powering on,
  * REQ-007-03); empty if one is already running. */
 std::optional<SequenceHandle> rpi_recovery();
+
+/* Apply the manual BOOT_SEL level immediately (REQ-007-08): true = asserted
+ * (drive low), false = released (drive high). No RPI_PWR action and no
+ * sequence handle; a runtime-only mirror, so every ESP32 reset releases the
+ * line via rpi_control_init(). The caller checks rpi_control_ready() first,
+ * as for restart/recovery.
+ *
+ * @return ESP_OK on success, ESP_ERR_INVALID_STATE while a power sequence is
+ *         active (the sequence owns BOOT_SEL until it finishes), or a GPIO
+ *         error if the line could not be driven. */
+esp_err_t rpi_boot_sel_set(bool asserted);
+
+/* Current commanded BOOT_SEL state from the runtime-only mirror (false =
+ * released; also false after init). Lock-free read, safe from the SSH task,
+ * including while a sequence drives the line. */
+bool rpi_boot_sel_asserted();

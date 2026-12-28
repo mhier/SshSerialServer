@@ -4,7 +4,7 @@
 **Synopsis:** the two verification layers: Catch2 host unit tests for the
 pure cores and pytest QEMU smoke tests for the integrated firmware.
 **Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
-**Status:** Implemented (2026-12-13)
+**Status:** Changed (2026-12-28)
 
 ---
 
@@ -30,9 +30,9 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 |---|---|---|
 | `fan_core` | proportional-only response; integral windup clamp (conditional integration); edge-interval to RPM/pulse-frequency conversions (both edges, period = 2 * interval, percent -> LEDC duty); tacho estimator (stable and unquantised at constant speed, jitter and duty-cycle asymmetry averaged, glitch filter, 500 ms timeout, gap restart); soft-start ramp (monotonic 0 -> operating point, exempt minimum, interruption by off/mode change/new setpoint/stall); stall FSM (detect -> duty 0 -> retry wait -> soft-start restart, unbounded; open-loop detect-but-no-action); clamps 5...90 with applied-value reporting; setpoint bounds 100...5000 rejection | `REQ-009-02/03/04/05/08` |
 | `keyring_core` | authorized_keys line parsing for every accepted type (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`); explicit rejection of `sk-*`, `ssh-dss` and malformed lines (bad base64, algorithm-string mismatch, bad inner length); fingerprint format (`SHA256:` + unpadded Base64); duplicate detection; NVS-blob encode/decode round trip | `REQ-004-02/03/04/07` |
-| command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); `parse_uint` overflow rejection (above `INT32_MAX`, including the signed-multiply wrap cases); value-less sub-commands (`fan on`/`fan off`) rejecting extra arguments; an RSA-4096-length `key add` line within the cap; unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07` |
+| command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); `parse_uint` overflow rejection (above `INT32_MAX`, including the signed-multiply wrap cases); value-less sub-commands (`fan on`/`fan off`) rejecting extra arguments; `bootsel` forms (bare report, `recovery`/`normal`, unknown sub-command and extra argument rejected); an RSA-4096-length `key add` line within the cap; unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07`, `REQ-007-08` |
 | `history_core` | LF-delimited lines (CR alone does not split); overflow drops oldest complete lines; over-long line keeps newest bytes; unterminated trailing line kept as-is; snapshot byte-exact and unlabelled | `REQ-008-07` |
-| `rpi_seq` | restart/recovery transition order and timing on a fake clock (hard-off hold, off-wait, on-press, settle, BOOT_SEL release); single-sequence guard | `REQ-007-02/03/04` |
+| `rpi_seq` | restart/recovery transition order and timing on a fake clock (hard-off hold, off-wait, on-press, settle, BOOT_SEL release); single-sequence guard; sequence start overriding a previously asserted/released manual BOOT_SEL state (restart releases, recovery asserts then releases) | `REQ-007-02/03/04/08` |
 
 ## QEMU smoke tests (`firmware/test/qemu/`)
 
@@ -161,6 +161,10 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 Mandatory pass/fail gate: QEMU-01...07, QEMU-09...11 and the heap loop.
 QEMU-08 is optional (`REQ-012-02`).
 
+Manual BOOT_SEL control (`REQ-007-08`) has no QEMU case because the GPIO
+matrix is not emulated (`REQ-012-01`); it is verified by the hardware
+checklist (`REQ-012-03`).
+
 ## Traceability and reporting (`REQ-012-04`)
 
 - Every test case names the requirement IDs it covers; the mapping is kept in
@@ -169,3 +173,11 @@ QEMU-08 is optional (`REQ-012-02`).
 - Hardware-only items (Wi-Fi, RPi GPIO behaviour, fan PWM/tacho, real scp
   over Wi-Fi, console electrical levels, real-history overflow, flash flow)
   are the checklist in `REQ-012-03`, recorded in `firmware/README.md`.
+- Hardware checklist item for manual BOOT_SEL control (`REQ-007-08`,
+  `REQ-012-03`): `bootsel recovery` / `bootsel normal` change the BOOT_SEL
+  level without a power pulse; bare `bootsel` reports `bootsel: recovery` /
+  `bootsel: normal`; transitions are logged with timestamps on UART0; with
+  BOOT_SEL in recovery a graceful Pi reboot (`shutdown -r now` on the Pi
+  console) enters the recovery bootloader and with normal it returns to the
+  normal OS; after an ESP32 reset BOOT_SEL is released; `restart`/`recovery`
+  override the manual state.

@@ -16,10 +16,10 @@ struct Event {
 
 class RecordingSink : public rpi_seq::GpioSink {
 public:
-    void set_pwr(bool pressed) override { events_.push_back({t_, 'p', pressed}); }
-    void set_boot_sel(bool asserted) override { events_.push_back({t_, 'b', asserted}); }
+    void set_pwr(bool pressed) override { events_.push_back({time_ms, 'p', pressed}); }
+    bool set_boot_sel(bool asserted) override { events_.push_back({time_ms, 'b', asserted}); return true; }
     const std::vector<Event> &events() const { return events_; }
-    std::uint32_t t_ = 0;
+    std::uint32_t time_ms = 0;
 
 private:
     std::vector<Event> events_;
@@ -38,7 +38,7 @@ constexpr rpi_seq::Timing kTiming = {
 void run_to_completion(rpi_seq::State &s, RecordingSink &sink, std::uint32_t &now)
 {
     for (int i = 0; i < 2000 && rpi_seq::is_active(s); ++i) {
-        sink.t_ = now;
+        sink.time_ms = now;
         rpi_seq::step(s, now, kTiming, sink);
         now += 10;
     }
@@ -61,10 +61,10 @@ TEST_CASE("rpi_seq: restart sequence transition order and timing", "[REQ-007-02]
     REQUIRE(sink.events()[1].level);      /* pressed */
 
     /* Hold boundaries: still pressed at 5990 ms, released at 6000 ms. */
-    sink.t_ = now + 5990;
+    sink.time_ms = now + 5990;
     rpi_seq::step(s, now + 5990, kTiming, sink);
     REQUIRE(s.phase == rpi_seq::Phase::HardOffHold);
-    sink.t_ = now + 6000;
+    sink.time_ms = now + 6000;
     rpi_seq::step(s, now + 6000, kTiming, sink);
     REQUIRE(s.phase == rpi_seq::Phase::OffWait);
     now += 6000;
@@ -138,6 +138,66 @@ TEST_CASE("rpi_seq: single-sequence guard", "[REQ-007-04]")
     run_to_completion(s, sink, now);
     /* After completion a new sequence may start. */
     REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Recovery, now, sink));
+}
+
+TEST_CASE("rpi_seq: restart overrides a previously asserted manual BOOT_SEL",
+          "[REQ-007-08]")
+{
+    RecordingSink sink;
+    /* Manual state: `bootsel recovery` asserted the line before the sequence. */
+    sink.set_boot_sel(true);
+    REQUIRE(sink.events().size() == 1);
+
+    rpi_seq::State s;
+    std::uint32_t now = 500;
+    sink.time_ms = now;
+    REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Restart, now, sink));
+    /* The sequence's first event releases the manual assertion. */
+    const auto &e = sink.events();
+    REQUIRE(e.size() == 3);
+    REQUIRE(e[1].line == 'b');
+    REQUIRE_FALSE(e[1].level); /* released */
+    REQUIRE(e[1].t_ms == 500);
+    REQUIRE(e[2].line == 'p');
+    REQUIRE(e[2].level); /* power button pressed for the hard-off hold */
+
+    run_to_completion(s, sink, now);
+    REQUIRE_FALSE(rpi_seq::is_active(s));
+    /* Every boot_sel event the sequence itself drives stays released. */
+    for (auto it = sink.events().cbegin() + 1; it != sink.events().cend(); ++it) {
+        if (it->line == 'b') {
+            REQUIRE_FALSE(it->level);
+        }
+    }
+}
+
+TEST_CASE("rpi_seq: recovery overrides a previously released manual BOOT_SEL",
+          "[REQ-007-08]")
+{
+    RecordingSink sink;
+    /* Manual state: `bootsel normal` released the line before the sequence. */
+    sink.set_boot_sel(false);
+    REQUIRE(sink.events().size() == 1);
+
+    rpi_seq::State s;
+    std::uint32_t now = 500;
+    sink.time_ms = now;
+    REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Recovery, now, sink));
+    /* The sequence asserts BOOT_SEL at its start ... */
+    const auto &e = sink.events();
+    REQUIRE(e.size() == 3);
+    REQUIRE(e[1].line == 'b');
+    REQUIRE(e[1].level); /* asserted */
+    REQUIRE(e[1].t_ms == 500);
+    REQUIRE(e[2].line == 'p');
+    REQUIRE(e[2].level);
+
+    run_to_completion(s, sink, now);
+    REQUIRE_FALSE(rpi_seq::is_active(s));
+    /* ... and releases it at the end (the last event overall). */
+    const auto &all = sink.events();
+    REQUIRE(all.back().line == 'b');
+    REQUIRE_FALSE(all.back().level);
 }
 
 TEST_CASE("rpi_seq: step is a no-op while idle", "[REQ-007-04]")

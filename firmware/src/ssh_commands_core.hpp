@@ -18,6 +18,7 @@ enum class Verb : std::uint8_t {
     Console, /* alias: serial */
     Restart,
     Recovery,
+    BootSel, /* bare "bootsel" reports the state; sub: recovery/normal */
     Status,
     Fan,
     Key,
@@ -35,6 +36,13 @@ enum class FanSub : std::uint8_t {
     Open,   /* "fan duty [<pct>]" / "fan open [<pct>]" */
     On,
     Off,
+};
+
+enum class BootSelSub : std::uint8_t {
+    Unknown,
+    Report, /* bare "bootsel" */
+    Recovery, /* "bootsel recovery": assert */
+    Normal,   /* "bootsel normal": release */
 };
 
 enum class KeySub : std::uint8_t {
@@ -56,6 +64,7 @@ struct Command {
     FanSub fan_sub = FanSub::Unknown;
     std::optional<std::int32_t> fan_rpm; /* fan <rpm> / fan auto [<rpm>] */
     std::optional<int> fan_pct;          /* fan duty <pct> / fan open [<pct>] */
+    BootSelSub bootsel_sub = BootSelSub::Unknown;
     KeySub key_sub = KeySub::Unknown;
     std::string_view key_arg; /* remainder after "key <sub>", quotes stripped */
     HostkeySub hostkey_sub = HostkeySub::Unknown;
