@@ -38,4 +38,4 @@ change: two session slots (one exclusive console bridge slot, one command slot,
 `REQ-003-05`), commands such as `fan`, `status`, `restart`/`recovery` running in
 parallel to an active bridge, `console kill` (`REQ-005-02`), and the lockout rule
 stated per executing session (`REQ-004-06`). The specifications in
-`doc/specifications/` are not yet updated to match.
+`doc/specifications/` were updated to match on 2026-12-29.
