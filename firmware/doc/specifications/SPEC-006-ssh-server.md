@@ -68,17 +68,26 @@ same-task hooks:
 
 ## Private function description
 
-- `setup_ctx()` - per connection when the entry enters `Handshake`:
-  `wolfSSH_CTX_new(SERVER)`; host key via
-  `wolfSSH_CTX_UsePrivateKey_buffer(hostkey_pem())`;
-  `wolfSSH_SetUserAuthTypes(WOLFSSH_USERAUTH_PUBLICKEY)` only
+- Context and session setup is inline in `accept_connection()` when the
+  entry enters `Handshake`: non-blocking socket, TCP keepalive,
+  `wolfSSH_CTX_new(SERVER)`, host key via
+  `wolfSSH_CTX_UsePrivateKey_buffer(hostkey_pem(), ..., WOLFSSH_FORMAT_ASN1)`
+  (a fresh context per connection makes `hostkey regen` take effect from the
+  next handshake), `wolfSSH_SetUserAuth(ctx, &public_key_auth_cb)`,
+  `wolfSSH_SetUserAuthTypes(ctx, &user_auth_types_cb)`, the channel-request
+  callbacks and `wolfSSH_SetScpRecv(ctx, &ota_scp_sink_recv)`.
+- `public_key_auth_cb()` - the server user-auth callback registered with
+  `wolfSSH_SetUserAuth` (the `wolfSSH_CTX_SetPublicKeyCheck` callback is the
+  client-side host-key trust callback and is not used here): only
+  `WOLFSSH_USERAUTH_PUBLICKEY` is accepted, username must equal
+  `CONFIG_APP_SSH_USER`, and the offered wire-format blob must satisfy
+  `keyring_matches()` (decoded-blob comparison, no origin distinction). Every
+  rejection logs the offered key type and its SHA256 fingerprint
+  (`REQ-003-03`). On success the matched key's fingerprint is stored in the
+  connection entry's own `SessionCtx` (`REQ-004-06`).
+- `user_auth_types_cb()` - the advertised-auth-methods callback registered
+  with `wolfSSH_SetUserAuthTypes`: returns `WOLFSSH_USERAUTH_PUBLICKEY` only
   (`REQ-003-03`, `NFR-000-01`).
-- `public_key_check_cb()` - the `wolfSSH_CTX_SetPublicKeyCheck` callback:
-  username must equal `CONFIG_APP_SSH_USER`, and the offered wire-format blob
-  must satisfy `keyring_matches()` (decoded-blob comparison, no origin
-  distinction). Every rejection logs the offered key type and its SHA256
-  fingerprint (`REQ-003-03`). On success the matched key's fingerprint is
-  stored in the connection entry's own `SessionCtx` (`REQ-004-06`).
 - `channel_req_any_cb()` - generic channel-request callback: accepts and
   ignores `pty-req` and `window-change`, returns `WOLFSSH_REQ_UNHANDLED` for
   the rest so the shell/exec/subsystem callbacks decide; records
@@ -91,7 +100,7 @@ same-task hooks:
   from the shell/pty flags, the exec command or the scp state it returns
   `Console` (shell with PTY, or exec `console`/`serial`) or `Command` (every
   other exec command, shell without PTY, scp); subsystem requests are refused
-  before classification.
+  by the channel-request callback before classification.
 - `start_request(entry)` - after a successful handshake (`REQ-003-04`,
   `REQ-003-05`):
   - console request: if the console slot is free, claim it and start the
@@ -100,10 +109,13 @@ same-task hooks:
     `console session already active; use 'console kill' to terminate it` on
     the stderr-equivalent, close with exit status 1 and log the refusal; the
     active bridge is untouched;
-  - command request: if the command slot is free, claim it and start the
-    request; if it is occupied, put the entry in `Waiting` (FIFO) with the
-    request (exec command copied, scp/shell flags stored) and log
-    `command queued (command slot busy)`; a waiting request is never refused;
+  - command request: if the command slot is free and no reboot is pending,
+    claim it and start the request; otherwise put the entry in `Waiting` with
+    the request (exec command copied, scp/shell flags stored) and log
+    `command queued (command slot busy)`. Every waiting request carries a
+    ticket; a new request queues behind every older waiting one (FIFO). A
+    waiting request is never refused, but it is not admitted while a reboot is
+    pending (`reboot` or a committed scp update);
   - shell without PTY: prints banner + help (`ssh_help`) in the command slot,
     closes the channel with exit status 0 (`REQ-005-01`);
   - `exec` with scp (`scp -t ...`): routed to the SCP step (`SPEC-008`);
@@ -120,33 +132,43 @@ same-task hooks:
     completed request, or a fatal error. Progress is tracked for the idle
     timeout.
   - `Waiting`: service the socket (`wolfSSH_worker()`) so a channel close or
-    disconnect of the waiting client is noticed and the entry released; the
-    request runs as soon as the command slot frees in FIFO order.
+    disconnect of the waiting client is noticed; the entry is released when
+    the peer closes the channel (`channel_closed`) or the connection dies.
+    The request runs in FIFO ticket order as soon as the command slot is free,
+    but never while a reboot is pending (`reboot` or a committed scp update).
   - `Active`: console sub-state -> one `bridge_step()`; scp sub-state -> one
     `ota_scp_step()`; exec sub-state -> a pending command one
     `ssh_commands_step()` (10 ms tick, polls the RPi sequence handle); a
     command that completed immediately already moved the entry to `Closing`.
-  - `Closing`: the exit status and channel close are on the wire; drain the
+  - `Closing`: the exit status and channel close are on the wire. The command
+    slot is released as soon as the command finished and its exit status is
+    on the wire (`exit_sent`), not held through the closing drain; a waiting
+    command is admitted at that point unless a reboot is pending. Drain the
     peer's close with `wolfSSH_worker()` up to `kCloseDrainMs` (2000 ms), then
-    release the session, context and socket (RAII guards), free the slot and
-    log `session closed (<reason>), free heap: <n>`.
+    release the session, context and socket (RAII guards), free the connection
+    entry and log `session closed (<reason>), free heap: <n>`.
 - `drain_output(entry)` - flush the entry's stdout/stderr staging buffers
   through `wolfSSH_ChannelSend()`/`wolfSSH_extended_data_send()` without
   blocking: only the bytes accepted are consumed; `WS_WINDOW_FULL` and want
   states leave the remainder staged for the next loop pass; a hard error marks
   the connection dead. There is no `vTaskDelay` retry loop and no nested
   socket service.
-- `session_cleanup()` - RAII release of the connection's session, context and
-  socket; on a bridge session `bridge_end()` is called first (never flushes
-  UART2); the `session closed (<reason>), free heap: <n>` log is emitted after
-  the guards released the buffers, so the heap figure is comparable across
-  sessions and across concurrent sessions (`REQ-003-07`, `NFR-000-06`).
+- `release_connection(conn, reason)` - RAII release of the connection's
+  session, context and socket; on a bridge session `bridge_end()` is called
+  first (never flushes UART2), an unfinished scp upload is aborted with
+  `ota_scp_abort()`. The `session closed (<reason>), free heap: <n>` log is
+  emitted after the guards released the buffers, so the heap figure is
+  comparable across sessions and across concurrent sessions (`REQ-003-07`,
+  `NFR-000-06`). A pending `reboot_pending` flag triggers `reboot_teardown()`
+  after the entry is free.
 - `reboot_teardown()` - when the command-slot entry with `reboot_pending`
   (from `reboot` or a committed scp update) has been cleaned up: close every
   other connection entry without running its request (the console bridge
   session and every waiting command connection end with the reboot,
   `REQ-003-05`, `REQ-006-06`), log each close, log
-  `reboot requested; restarting`, wait 100 ms for UART0 and call
+  `reboot requested; restarting`, wait `kRestartPauseMs = 1000` ms for UART0
+  and so the QEMU guest can absorb the flash writes of a committed scp update
+  before the reset (100 ms made QEMU-07 fail deterministically), then call
   `esp_restart()`.
 
 ## Implementation
@@ -171,9 +193,13 @@ same-task hooks:
   handshaking connections (`REQ-003-05`).
 - **Slots.** Two fixed slots: `console` (exclusive; a console request claims
   it and a second console request while it is occupied is refused actively,
-  `REQ-003-05`) and `command` (one command at a time; a command request
-  arriving while it is occupied waits in the connection table in FIFO order
-  and is admitted when the slot frees). `status` reports the slot occupancy as
+  `REQ-003-05`) and `command` (one command at a time). The command slot is
+  held until the command finished and its exit status is on the wire
+  (`exit_sent`), not through the closing drain; a waiting request is admitted
+  as soon as the slot is free, in FIFO ticket order, but never while a reboot
+  is pending (`reboot` or a committed scp update). A new command request
+  arriving while another request waits gets a higher ticket and therefore
+  queues behind the older waiting one. `status` reports the slot occupancy as
   `console_session` and `sessions` (`SPEC-007`).
 - **Console refusal.** A second console request while the console slot is
   occupied receives the error naming `console kill` on the stderr-equivalent
@@ -192,8 +218,11 @@ same-task hooks:
   the four connection entries and keeps its socket serviced. Waiting has no
   idle timeout (a command behind an scp upload or a power sequence may wait
   for a long time and is never refused, `REQ-003-05`). A waiting client that
-  disconnects releases its entry and is logged. A second `scp` request while
-  an upload runs waits and runs when the slot frees; if the first upload
+  closes the channel or whose connection dies releases its entry and is
+  logged. A waiting request is admitted in FIFO ticket order when the command
+  slot frees, but never while a reboot is pending (`reboot` or a committed scp
+  update), which tears down all connections instead. A second `scp` request
+  while an upload runs waits and runs when the slot frees; if the first upload
   commits, the reboot ends the waiting session (`REQ-006-06`).
 - **Timeouts.** Sockets are non-blocking; `SO_RCVTIMEO` is no longer used.
   Per connection, an idle timeout `kIdleTimeoutMs = 120000` applies to
@@ -224,17 +253,24 @@ same-task hooks:
   command copied into a `CONFIG_APP_SSH_CMD_MAX_LEN` buffer, authenticated key
   fingerprint and `have_session_key`), request kind and sub-state, the RPi
   `SequenceHandle` while waiting on a sequence, SCP state, `reboot_pending`,
-  the idle/closing timers and the output staging buffers. The authenticated
+  `exit_sent`, the FIFO ticket, the idle/closing timers and the output staging
+  buffers. An scp upload passes each receive callback chunk to `ota_write()`,
+  which bounds every `esp_ota_write()` to 4096 B (`SPEC-008`). The authenticated
   key fingerprint is passed to `ssh_commands_start()` per call (no module
   global), and the reboot flag is returned by the command outcome (no module
   global). The lockout rule therefore applies to the executing session's own
   key; a key used by a parallel console session is not protected
   (`REQ-004-06`).
-- **Channel handling.** The session channel is re-resolved by channel ID on
-  every operation (`wolfSSH_ChannelNext()`); a channel the peer has closed is
-  never dereferenced; connection errors surfaced by the worker close only that
-  connection entry (`REQ-003-07`, `REQ-008-04`). Channel sends never block the
-  task; unsent staged bytes are retried on the next pass. Handshake,
+- **Channel handling.** The `util::SshChannel` abstraction (`SPEC-007`)
+  exposes `write_stdout()`/`write_stderr()`, `is_eof()` (peer half-close; the
+  bridge ends on it), `is_closed()` (peer closed the channel or the connection
+  is dead; used to detect a gone client while a command or sequence runs),
+  `read_input()` and `stdout_room()` (non-blocking staging contract: bytes the
+  staging buffer still accepts). The session channel is re-resolved by channel
+  ID on every operation (`wolfSSH_ChannelNext()`); a channel the peer has
+  closed is never dereferenced; connection errors surfaced by the worker close
+  only that connection entry (`REQ-003-07`, `REQ-008-04`). Channel sends never
+  block the task; unsent staged bytes are retried on the next pass. Handshake,
   key-exchange or auth errors close the connection and return it to the pool;
   the task never terminates and never leaks the `WOLFSSH*` session, the
   context, the socket or the memory of an aborted SCP/OTA transfer
@@ -263,11 +299,13 @@ same-task hooks:
   the task still panics and reboots.
 - **Reboot and scp commit.** `reboot` sets `reboot_pending` on the
   command-slot entry and returns 0; a committed scp update sets the same flag
-  after the announcement and exit status are staged (`SPEC-008`). The reply,
-  exit status and channel close are on the wire and the owning session is
-  cleaned up before `reboot_teardown()` closes all other connections (console
-  bridge, waiting commands) and restarts the device; restarting earlier would
-  strand the client (`REQ-003-05`, `REQ-006-04`).
+  after the announcement and exit status are staged (`SPEC-008`). The command
+  slot is released at `exit_sent`, but no waiting request is admitted while
+  `reboot_pending` is set. The reply, exit status and channel close are on the
+  wire and the owning session is cleaned up before `reboot_teardown()` closes
+  all other connections (console bridge, waiting commands) and restarts the
+  device; restarting earlier would strand the client (`REQ-003-05`,
+  `REQ-006-04`).
 - **Identification string.** Stock wolfSSH one
   (`SSH-2.0-wolfSSH_<ver>`); the banner never leaks the PSK, a seed key or any
   other secret (`REQ-003-06`).

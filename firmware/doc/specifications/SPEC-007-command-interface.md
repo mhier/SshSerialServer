@@ -32,9 +32,13 @@ command waits) lives in the SSH connection entry, not in this module.
   abstraction. `ssh_help` reads the same command table as `ssh_commands`
   (help cannot drift from the command set, `REQ-005-06`).
 - The parser/dispatch core is ESP-IDF-free (host-testable): commands act
-  through a small `SshChannel` abstraction
-  (`write_stdout`, `write_stderr`, `is_eof`) implemented over the wolfSSH
-  channel by `ssh_server`.
+  through a small `SshChannel` abstraction (`write_stdout`, `write_stderr`,
+  `is_eof`, `is_closed`, `read_input`, `stdout_room`) implemented over the
+  wolfSSH channel by `ssh_server` (`header/util.hpp`). `is_eof()` is the peer
+  half-close (the bridge ends on it); `is_closed()` means the peer closed the
+  channel or the connection is dead and is what a command or sequence step
+  checks for a gone client; `stdout_room()` is the non-blocking staging
+  contract (bytes the session's staging buffer still accepts).
 
 ## Public interface description
 
@@ -51,12 +55,14 @@ command waits) lives in the SSH connection entry, not in this module.
   sequence, store the `SequenceHandle` in `state` and return `done = false`;
   `reboot` sets `reboot_pending` (`REQ-003-05`).
 - `CommandOutcome ssh_commands_step(CommandState &state, SshChannel &ch)` -
-  advance a pending command (poll the sequence handle, check channel EOF) and
-  return `done = true` with the reply and exit status when the sequence ends
-  or the client is gone; called by the SSH event loop on its 10 ms tick
+  advance a pending command (poll the sequence handle, check that the channel
+  is closed via `is_closed()`, not the half-close `is_eof()`) and return
+  `done = true` with the reply and exit status when the sequence ends or the
+  client is gone; called by the SSH event loop on its 10 ms tick
   (`REQ-007-04`).
-- `CommandState` - opaque per-connection state (the stored `SequenceHandle`
-  and which wait is active), placed in the SSH connection entry; no heap.
+- `CommandState` - public plain-data per-connection state (the stored
+  `SequenceHandle`, `sequence_kind` and `waiting_sequence`), not opaque,
+  placed in the SSH connection entry; no heap.
 - `ssh_commands_reboot_pending()` and `ssh_commands_set_session_fingerprint()`
   are removed; the flag travels in `CommandOutcome` and the fingerprint in the
   call.
@@ -64,11 +70,11 @@ command waits) lives in the SSH connection entry, not in this module.
 `header/ssh_help.hpp`:
 
 - `void ssh_help_render(SshChannel &ch, const HelpContext &ctx)` - banner +
-  help text (including the `console kill` line and the one-console-session
-  note) + the exact `scp` line for the current port/user/hostname + the
-  host-key verification hint (`REQ-005-06`); `HelpContext` carries hostname,
-  version, IP, port, user. Output goes into the session's staging buffer
-  (`SPEC-006`).
+  help text (including the `console kill` row whose description carries the
+  one-console-session note) + the exact `scp` line for the current
+  port/user/hostname + the host-key verification hint (`REQ-005-06`);
+  `HelpContext` carries hostname, version, IP, port, user. Output goes into
+  the session's staging buffer (`SPEC-006`).
 
 ## Command table (the reference)
 
@@ -78,8 +84,8 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 
 | Verb (aliases) | Argument | Effect | Exit status | Spec |
 |---|---|---|---|---|
-| `console` (`serial`) | none | claim the exclusive console slot, replay history, then bridge UART2 <-> channel until escape/EOF/disconnect/`console kill` (`REQ-008`); interactive login (`ssh ...` without a command) also runs this bridge automatically with a PTY; the exec command needs `-t` for the same raw terminal (no local password echo, Ctrl-C forwarded); while the console slot is occupied the request is refused with an error naming `console kill` and a non-zero status (`REQ-003-05`) | 0 on clean end; non-zero when refused | SPEC-010 |
-| `console kill` | none | terminate the active console bridge session and free the console slot; reply reports whether a session was terminated (`console session terminated` / `no active console session`); same-task flag, ended by the bridge step (`REQ-003-05`, `REQ-008-04`) | 0 in both cases | SPEC-010 |
+| `console` (`serial`) | none | claim the exclusive console slot, replay history, then bridge UART2 <-> channel until escape/peer half-close (`is_eof()`)/disconnect/`console kill` (`REQ-008`); interactive login (`ssh ...` without a command) also runs this bridge automatically with a PTY; the exec command needs `-t` for the same raw terminal (no local password echo, Ctrl-C forwarded); while the console slot is occupied the request is refused with an error naming `console kill` and a non-zero status (`REQ-003-05`) | 0 on clean end; non-zero when refused | SPEC-010 |
+| `console kill` (`serial kill`) | none | terminate the active console bridge session and free the console slot; reply reports whether a session was terminated (`console session terminated` / `no active console session`); same-task flag, ended by the bridge step (`REQ-003-05`, `REQ-008-04`) | 0 in both cases | SPEC-010 |
 | `restart` | none | RPi power cycle (`REQ-007-02`); holds the command slot for the sequence duration and is stepped by the event loop | 0; non-zero on GPIO error | SPEC-009 |
 | `recovery` | none | RPi recovery boot, power-cycle form (`REQ-007-03`); holds the command slot and is stepped like `restart` | 0; non-zero on GPIO error | SPEC-009 |
 | `bootsel recovery` / `bootsel normal` | mandatory `recovery` or `normal` | assert (drive low) / release (drive high) BOOT_SEL immediately; no `RPI_PWR` action, no reboot; reply `bootsel: <resulting state>`; runtime-only; refused while a power sequence is active; `restart`/`recovery` override the manual state (`REQ-007-08`) | 0; non-zero when unavailable or a sequence is active | SPEC-009 |
@@ -110,16 +116,20 @@ console request is a shell request with a PTY or an exec `console`/`serial`;
 every other exec command, a shell request without a PTY (help text) and an
 scp upload are command requests. The SSH server uses the classification to
 claim the console slot or to queue for the command slot (`SPEC-006`);
-`ssh_commands_start()` is never called for a console request.
+`ssh_commands_start()` is never called for a console request. Subsystem
+requests are refused by the SSH channel-request callback before
+classification (integration-level, not part of `classify_request()`; see
+`SPEC-006` and `SPEC-012`).
 
 ## Parser rules (`REQ-005-02`, `REQ-005-07`)
 
 - Command length bounded by `CONFIG_APP_SSH_CMD_MAX_LEN` (default 1024 B);
   an over-long command is rejected with a clear error, never overflowing.
-- Value-less sub-commands (`fan on`/`fan off`, `key list`, `console kill`)
-  reject extra arguments like every other sub-command.
-- `console kill` takes no argument; an extra argument is rejected with usage
-  on the stderr-equivalent and a non-zero exit status.
+- Value-less sub-commands (`fan on`/`fan off`, `key list`, `console kill` /
+  `serial kill`) reject extra arguments like every other sub-command.
+- `console kill` (also accepted via the `serial` alias as `serial kill`)
+  takes no argument; an extra argument is rejected with usage on the
+  stderr-equivalent and a non-zero exit status.
 - `bootsel` takes no argument (report) or exactly one sub-command, `recovery`
   or `normal` (case-insensitive like every sub-command); any other
   sub-command or an extra argument is rejected with
@@ -135,7 +145,8 @@ claim the console slot or to queue for the command slot (`SPEC-006`);
 - All handlers are non-blocking with respect to the SSH task: a command
   completes in one event-loop step, except `restart`/`recovery`, which return
   pending and are stepped in 10 ms ticks while polling the `rpi_control`
-  sequence handle (checking channel EOF; the event loop feeds the watchdog,
+  sequence handle (checking that the channel is closed via `is_closed()`, not
+  the half-close `is_eof()`; the event loop feeds the watchdog,
   `REQ-007-04`). A running command occupies only the command slot and never
   blocks or disturbs a parallel console bridge session (`REQ-003-05`). The
   bridge is the documented long-running action, stepped by the SSH event loop
@@ -156,9 +167,10 @@ Pure `key: value` lines, one per line, no headers (2026-12-12 decision), so
 `fan_setting_source`, `fan_rpm`, `fan_tacho_hz`, `keys`, `sessions`,
 `console_session`, `ota_slot`, `ota_state`, `postmortem`.
 
-- `sessions`: number of occupied session slots (0-2). `status` itself runs in
-  the command slot, so it reports 1 (`console_session: none`) or 2
-  (`console_session: active`); waiting connections are not sessions.
+- `sessions`: the active session count: 1 for the command session running
+  `status` plus 1 when the console slot is active (`console_session: none`
+  -> 1, `console_session: active` -> 2); waiting connections are not
+  sessions.
 - `console_session`: `active` while the console bridge slot is occupied,
   otherwise `none`, from `console_session_active()` (`SPEC-010`).
 
@@ -196,18 +208,20 @@ reports `postmortem: none` and the next crash stores fresh data.
 ## Help text (`REQ-005-01`, `REQ-005-06`)
 
 Generated from the command table: the banner (hostname, version, IP) and the
-`ssh` invocation form, the hint that `ssh` without a command opens the
-interactive console (`ssh -t` for the exec form, `REQ-005-06`), every command
-with a one-line description in table order, the exact `scp` command line for
-the current port/user/hostname with the validated/rejected notes, and the
-hint to verify the host key via `hostkey fp` out of band. The literal
-banner/help wording is fixed by `REQ-005-01`/`REQ-005-06`; the generator must
-reproduce it. In particular the line `console kill` follows `console | serial`
-and precedes `restart`, the single line `bootsel recovery|normal` follows
-`recovery` and precedes `status`; the bare reporting form is the same verb
-without a sub-command and has no separate help line (`REQ-005-01`). The help
-text also carries the note that only one console session exists at a time and
-`console kill` ends it (`REQ-005-06`).
+`ssh` invocation form, the interactivity hint of the `REQ-005-01` block
+(`Run ssh without a command for the interactive console (no -t needed).`),
+every command with a one-line description in table order, the exact `scp`
+command line for the current port/user/hostname with the validated/rejected
+notes, and the hint to verify the host key via `hostkey fp` out of band. The
+literal banner/help wording is fixed by `REQ-005-01`/`REQ-005-06`; the
+generator must reproduce it. In particular the line `console kill` follows
+`console | serial` and precedes `restart`, the single line
+`bootsel recovery|normal` follows `recovery` and precedes `status`; the bare
+reporting form is the same verb without a sub-command and has no separate
+help line (`REQ-005-01`). The note that only one console session exists at a
+time is conveyed by the `console kill` row description (`terminate an active
+console session (one console session at a time)`); there is no separate help
+line for it (`REQ-005-06`).
 
 User documentation: the implementation must update `firmware/README.md` with
 the command reference including `console kill`, the `status` fields

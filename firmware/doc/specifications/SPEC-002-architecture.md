@@ -73,9 +73,9 @@ Rationale for rejecting per-session tasks with wolfSSL threading enabled:
   adds RAM and code to the static budget (`NFR-000-06`) and a class of locking
   defects for a two-session gain.
 - Every project module called from an SSH session (keyring, hostkey, OTA,
-  rpi_control handles, command reply buffers, serial bridge forward ring) is
-  written for a single caller task; per-session tasks would need a mutex
-  around each of them.
+  rpi_control handles, command reply buffers, serial bridge state) is written
+  for a single caller task; per-session tasks would need a mutex around each
+  of them.
 - One task keeps one 8192 B static stack and one task-watchdog subscription;
   a second SSH task would add another static stack and TCB.
 
@@ -133,8 +133,9 @@ host-testable core minimal. Gains are placeholders tuned at hardware bring-up.
 Exactly one component reads UART2 at any time (`REQ-008-08`): the always-on
 `UartReader` task owns RX, appends to the line-oriented history ring (replay
 on `console` entry, `REQ-008-07`) and forwards to an active bridge through a
-lock-free single-producer/single-consumer ring. The bridge therefore never
-opens a second reader and never flushes UART2.
+mutex-guarded single-producer/single-consumer ring (the mutex covers the
+drop-oldest overflow index updates; hold time is one memcpy). The bridge
+therefore never opens a second reader and never flushes UART2.
 
 ### D9 - RPi control: power-cycle sequences in their own task
 
@@ -284,7 +285,7 @@ entries, not on the task stack, so the stack size is unchanged.
 | fan setting, control state (PI, drive flag) and live state | fan task (control), SSH task (fan commands) | fan task (control), SSH task (status) | small mutex over all three |
 | tacho edge timestamps | tacho poll timer (PCNT, 1 ms) | fan task | lock-free SPSC ring (64 entries) |
 | history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
-| bridge forward ring | uart_reader task | SSH task (console-slot bridge step) | lock-free SPSC, fixed 4096 B |
+| bridge forward ring | uart_reader task | SSH task (console-slot bridge step) | mutex-guarded SPSC ring, fixed 4096 B (one memcpy hold time) |
 | BOOT_SEL runtime state | rpi_control task (sequences), SSH task (`bootsel`, command slot) | SSH task (`bootsel`) | atomic bool mirror; manual changes refused while a sequence is active |
 | host key PEM | SSH task (command-slot `hostkey regen`) | SSH task (context creation at connection start) | none needed (same task; context creation and regen never interleave) |
 | OTA state | SSH task (command-slot scp) | SSH task | none needed (only the command slot runs scp, at most one at a time) |

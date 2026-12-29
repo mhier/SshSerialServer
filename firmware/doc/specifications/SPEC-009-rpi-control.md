@@ -58,8 +58,11 @@ reset releases the line (`REQ-007-01`, `REQ-007-08`).
   sequence state (written by the RPi task, read by the SSH task without a
   barrier). The command-slot connection entry stores the handle in its
   `CommandState`; the SSH event loop's 10 ms tick calls
-  `ssh_commands_step()`, which polls the handle (and checks the channel EOF)
-  without blocking the task (`REQ-007-04`, `SPEC-006`, `SPEC-007`). The
+  `ssh_commands_step()`, which polls the handle and checks that the channel is
+  closed (`is_closed()`, not the half-close `is_eof()`) without blocking the
+  task (`REQ-007-04`, `SPEC-006`, `SPEC-007`). A half-closed channel still
+  receives the reply; only a closed channel or a dead connection lets the
+  sequence run in the background. The
   command's reply is sent only after the sequence completes; the event loop
   feeds the watchdog.
 

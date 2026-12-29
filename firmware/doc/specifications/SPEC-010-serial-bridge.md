@@ -54,11 +54,12 @@ client-direction escape.
   `SPEC-006`).
 - `BridgeEvent bridge_step(util::SshChannel &ch)` - one event-loop step of
   the bridge; no delay and bounded work: drain pending replay bytes into the
-  session's output staging buffer (1 kB chunks while it has room), channel
-  input -> escape check -> UART2, forward ring -> output staging (only while
-  it has room), EOF/disconnect check, kill-request check; returns `Running`
-  or the termination reason (`Escape`, `Eof`, `Disconnect`, `UartError`,
-  `Killed`).
+  session's output staging buffer (1 kB chunks while `stdout_room()` has
+  room), channel input -> escape check -> UART2, forward ring -> output
+  staging (only while `stdout_room()` has room), peer half-close (`is_eof()`,
+  ends the bridge), disconnect check (`is_closed()`/dead connection),
+  kill-request check; returns `Running` or the termination reason (`Escape`,
+  `Eof`, `Disconnect`, `UartError`, `Killed`).
 - `void bridge_end(BridgeEvent)` - detach from the forward path, release the
   bridge state, log `bridge closed (<reason>)` on UART0 (`REQ-008-04`). The
   caller (`SPEC-006`) sends the session's exit status and frees the console
@@ -95,9 +96,11 @@ client-direction escape.
 
 ## Forwarding path
 
-Lock-free single-producer/single-consumer ring, 4096 B static (constexpr):
-producer = `UartReader`, single consumer = the console-slot `bridge_step()`.
-Bytes are pushed only while a bridge is attached
+Mutex-guarded single-producer/single-consumer ring, 4096 B static
+(constexpr): producer = `UartReader`, single consumer = the console-slot
+`bridge_step()`. The mutex (static semaphore) guards the ring indices and
+buffer so the drop-oldest overflow can update both indices consistently; hold
+time is one memcpy. Bytes are pushed only while a bridge is attached
 (`s_bridge_attached`); exactly one bridge exists at a time (`REQ-003-05`).
 On overflow the oldest chunk is dropped and the event logged on UART0 (must
 not happen at 115200 sustained: ~120 B per 10 ms poll vs 4096 B capacity,
@@ -117,12 +120,17 @@ slot is unaffected (`REQ-003-05`).
   `select()` timeout is 10 ms while any session is active (`SPEC-006`), which
   provides the same 10 ms pacing the blocking loop had; the step itself never
   delays and does bounded work: drain pending replay bytes into the session's
-  output staging buffer while it has room, channel input -> scan for the
-  escape -> write to UART2, forward ring -> output staging while it has room,
-  channel EOF check, kill-request check. The SSH task feeds the watchdog every
-  loop iteration. One-way latency <= 50 ms (`NFR-000-07`) also while a command
-  session runs in parallel; no byte drops at 115200 sustained (driver ring +
-  immediate drain, `REQ-008-01/08`).
+  output staging buffer while `stdout_room()` has room, channel input -> scan
+  for the escape -> write to UART2, forward ring -> output staging while
+  `stdout_room()` has room, peer half-close check (`is_eof()` ends the
+  bridge), disconnect check (`is_closed()`), kill-request check. The SSH task
+  feeds the watchdog every loop iteration. One-way latency <= 50 ms
+  (`NFR-000-07`) also while a command session runs in parallel; no byte drops
+  at 115200 sustained (driver ring + immediate drain, `REQ-008-01/08`).
+  Accepted trade-off: during an scp upload the flash erase/write in the
+  command-slot step (`SPEC-008`) can stall the SSH task beyond the 50 ms
+  target; the bridge stays functional and byte-exact and other commands keep
+  the target.
 - Escape: `CONFIG_APP_BRIDGE_ESCAPE` (default Ctrl-], 0x1D) is detected
   **only on channel -> UART2 input bytes** (2026-12-12 decision): replayed
   and live Pi output is never scanned, so a 0x1D inside the history simply
@@ -134,7 +142,8 @@ slot is unaffected (`REQ-003-05`).
   the kill request (`console_session_kill()`); the next `bridge_step()`
   returns `Killed` and ends the bridge like the escape does, freeing the
   console slot (`REQ-003-05`, `REQ-005-02`, `REQ-008-04`).
-- Other terminations: channel close/EOF, SSH disconnect, UART error (`REQ-008-04`).
+- Other terminations: peer half-close (`is_eof()`), channel close/connection
+  death (`is_closed()`), UART error (`REQ-008-04`).
 - Exit (`bridge_end()`): log `bridge closed (<reason>)` on UART0 (never
   UART2) with `escape`, `eof`, `disconnect`, `uart error` or `killed`; the
   bridge never flushes UART2 - the continuous reader keeps draining it; the

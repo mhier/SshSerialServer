@@ -33,7 +33,13 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 | command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); `parse_uint` overflow rejection (above `INT32_MAX`, including the signed-multiply wrap cases); value-less sub-commands (`fan on`/`fan off`, `console kill`) rejecting extra arguments; `bootsel` forms (bare report, `recovery`/`normal`, unknown sub-command and extra argument rejected); an RSA-4096-length `key add` line within the cap; unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07`, `REQ-007-08` |
 | `history_core` | LF-delimited lines (CR alone does not split); overflow drops oldest complete lines; over-long line keeps newest bytes; unterminated trailing line kept as-is; snapshot byte-exact and unlabelled | `REQ-008-07` |
 | `rpi_seq` | restart/recovery transition order and timing on a fake clock (hard-off hold, off-wait, on-press, settle, BOOT_SEL release); single-sequence guard; sequence start overriding a previously asserted/released manual BOOT_SEL state (restart releases, recovery asserts then releases) | `REQ-007-02/03/04/08` |
-| request classification | console request vs command request: exec `console`/`serial` (case-insensitive, whitespace tolerated), shell with PTY and shell without PTY, other exec commands, scp; subsystem refused before classification | `REQ-003-05`, `REQ-005-01`, `REQ-008-02` |
+| request classification | console request vs command request: exec `console`/`serial` (case-insensitive, whitespace tolerated), shell with PTY and shell without PTY, other exec commands, scp | `REQ-003-05`, `REQ-005-01`, `REQ-008-02` |
+
+Subsystem refusal is not part of `classify_request()`: it happens in the SSH
+channel-request callback (`channel_req_subsys_cb`, `SPEC-006`), so it is
+integration-level and has no host-test vector. It has no QEMU assertion in the
+current tree; the test session is to add one (for example in QEMU-03), since a
+subsystem request must fail cleanly (`REQ-003-04`).
 
 ## QEMU smoke tests (`firmware/test/qemu/`)
 
@@ -69,12 +75,22 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 
 - Entry points, all from the build directory: `make test` runs the host tests
   and all QEMU test cases, `make host-tests` and `make qemu-tests` run one
-  layer (`SPEC-001-10` step 9). Each QEMU test case is its own CTest test
-  (`qemu-01-boot-smoke` ... `qemu-11-history-disabled`,
-  `qemu-12-concurrent-sessions`, `qemu-13-console-slot`,
-  `qemu-heap-stability`, `qemu-heap-concurrent`, `qemu-09-shell-console`)
+  layer (`SPEC-001-10` step 9). Each QEMU test case is its own CTest test,
   with the fixture setup `qemu-images`; a case can be rerun alone with for
   example `ctest -R qemu-07-rollback`, and `ctest -j` runs cases in parallel.
+  The QEMU CTest names are `qemu-01-boot-smoke`, `qemu-02-persistence`,
+  `qemu-03-ssh-auth`, `qemu-04-key-commands`, `qemu-05-scp-ota`,
+  `qemu-06-corrupt-image`, `qemu-07-rollback`,
+  `qemu-09-bridge-round-trip`, `qemu-09-shell-console`,
+  `qemu-10-fan-setting`, `qemu-11-history-replay`,
+  `qemu-11-history-disabled`, `qemu-12-concurrent-sessions`,
+  `qemu-12-bridge-survives-sequence`, `qemu-12-command-waits`,
+  `qemu-12-scp-wait-reboot`, `qemu-12-reboot-ends-bridge`,
+  `qemu-13-console-slot`, `qemu-13-console-kill`,
+  `qemu-13-console-kill-none`, `qemu-heap-stability`,
+  `qemu-heap-concurrent`. One requirement test case can be split into several
+  CTests (QEMU-09 has two, QEMU-11 has two, QEMU-12 has five, QEMU-13 has
+  three; the table below keeps the requirement-level grouping).
   The setup test builds the shared key, images and base flash image once; the
   cases run with `QEMU_USE_PREBUILT=1` and do not write shared artefacts.
 - The interpreter is the managed one: `<build>/deps/pyvenv` with the pinned
@@ -109,10 +125,22 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 ### Images and helpers
 
 - v1 = default build (`sdkconfig.defaults`).
+- v1norollback = default build with
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n`; the base flash image for the
+  fixture-based tests so a QEMU soft-reset crash before the post-update boot
+  marks the image valid cannot cause a false rollback (QEMU-07 covers the
+  rollback state machine with v1/v2r).
 - v2 = build with `FW_VERSION_OVERRIDE=v2-test` (`REQ-002-07`), so the version
   string differs and the running slot is provable.
 - v2r = rollback-test image (`sdkconfig.defaults.qemu` +
   `CONFIG_APP_MARK_VALID_DISABLE=y`).
+- nohist = build with `CONFIG_APP_RPI_HISTORY_ENABLE=n` (QEMU-11 blank start).
+- conc = build with shortened power-sequence timings (`CONFIG_APP_PWR_*`:
+  `CONFIG_APP_PWR_HARD_OFF_HOLD_MS=1000`, `CONFIG_APP_PWR_OFF_WAIT_MS=1000`,
+  `CONFIG_APP_PWR_HOLD_MS=400`, `CONFIG_APP_PWR_SETTLE_MS=500`,
+  `CONFIG_APP_BOOT_SEL_HOLD_MS=500`) for the concurrent-session cases
+  (QEMU-12); `restart`/`recovery` still hold the command slot for seconds,
+  short enough for the concurrent tests.
 - Helper scripts merge a second image into the other OTA slot
   (`esptool.py merge_bin`, `parttool.py write_partition`) and produce the
   per-test flash image (`REQ-006-07`, `REQ-012-01`).
@@ -170,6 +198,18 @@ The concurrent cases QEMU-12/13 and the concurrent heap loop run two `ssh`
 clients as separate subprocesses against the same device, with their own
 channel streams and log marks so the assertions of the two sessions do not
 contaminate each other.
+
+Planned test additions for the review gaps (to be added by the test session if
+not already present): parallel console key lockout (a command session's own
+key is protected while a parallel console session's key is not,
+`REQ-004-06`); a waiting upload behind a failed upload (the second `scp` runs
+after the first aborts, `REQ-006-06`); connection-limit refusal (a fifth
+concurrent connection beyond the four-entry table is refused and logged,
+`REQ-003-05`); host-key regeneration during a parallel handshake
+(`REQ-003-02`); stalled-session isolation (a stalled/window-full session
+affects only its own connection entry, the other slot keeps working,
+`REQ-003-05`). The subsystem-refusal assertion in QEMU-03 (see Host unit
+tests) is part of the same test-session follow-up.
 
 Manual BOOT_SEL control (`REQ-007-08`): QEMU-12 exercises the command path
 only (the command succeeds and reports the state); the electrical BOOT_SEL
