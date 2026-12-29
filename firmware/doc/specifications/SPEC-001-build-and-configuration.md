@@ -195,7 +195,10 @@ littlefs, data, spiffs,  0x2B0000, 0x150000,
 disabled/not linked, WiFi softAP and WPA-Enterprise support disabled, mbedTLS
 certificate bundle disabled (no TLS; mbedTLS itself remains because
 esp_wifi/wpa_supplicant need its crypto), LittleFS enabled, task
-watchdog enabled.
+watchdog enabled with `CONFIG_ESP_TASK_WDT_PANIC=y` and
+`CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y` (a timeout panics and reboots,
+`REQ-002-06`). The component build fails when `CONFIG_ESP_TASK_WDT_PANIC` is
+off.
 
 `sdkconfig.defaults.qemu` (test builds only) sets:
 `CONFIG_APP_NET_BACKEND_QEMU_ETH=y`, `CONFIG_ETH_USE_OPENETH=y`,

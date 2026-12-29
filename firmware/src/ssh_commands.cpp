@@ -21,6 +21,7 @@
 #include "keyring.hpp"
 #include "netif.hpp"
 #include "ota_update.hpp"
+#include "postmortem.hpp"
 #include "rpi_control.hpp"
 #include "serial_bridge.hpp"
 #include "ssh_commands_core.hpp"
@@ -80,6 +81,20 @@ const char *reset_reason_str(esp_reset_reason_t reason)
     }
 }
 
+const char *core_mask_str(std::uint8_t mask)
+{
+    switch (mask) {
+    case 1:
+        return "CPU 0";
+    case 2:
+        return "CPU 1";
+    case 3:
+        return "CPU 0/1";
+    default:
+        return "CPU ?";
+    }
+}
+
 /* --- status (REQ-005-05) ----------------------------------------------------
  * Pure key: value lines, one per line, no headers, so
  * `ssh ... status | grep '^fan_rpm:'` works. */
@@ -124,6 +139,28 @@ void cmd_status(util::SshChannel &ch)
     out(ch, "sessions: 1"); /* fixed at 1 (REQ-003-05) */
     out(ch, "ota_slot: %s", ota_running_slot());
     out(ch, "ota_state: %s", ota_state_str());
+
+    /* Task-watchdog post-mortem of the previous boot: presented once, then
+     * cleared so the next crash stores fresh data (REQ-002-06, REQ-005-05). */
+    postmortem::Record record = {};
+    if (postmortem_read(record)) {
+        out(ch, "postmortem: present");
+        out(ch, "postmortem_uptime_s: %llu",
+            static_cast<unsigned long long>(record.uptime_ms / 1000));
+        out(ch, "postmortem_failed_cores: 0x%x", static_cast<unsigned>(record.failed_cores));
+        out(ch, "postmortem_running_core0: %s", record.running_core0);
+        out(ch, "postmortem_running_core1: %s", record.running_core1);
+        const std::uint8_t count = record.task_count < postmortem::kMaxTasks
+                                       ? record.task_count
+                                       : static_cast<std::uint8_t>(postmortem::kMaxTasks);
+        for (std::uint8_t i = 0; i < count; ++i) {
+            out(ch, "postmortem_task%u: %s (%s)", static_cast<unsigned>(i), record.tasks[i].name,
+                core_mask_str(record.tasks[i].core_mask));
+        }
+        postmortem_clear();
+    } else {
+        out(ch, "postmortem: none");
+    }
 }
 
 /* --- fan (REQ-009-06, SPEC-007) --------------------------------------------- */

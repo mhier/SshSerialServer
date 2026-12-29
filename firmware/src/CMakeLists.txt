@@ -93,6 +93,15 @@ if("${CONFIG_APP_SSH_ROOT_KEY}" STREQUAL "")
         "menuconfig; the runtime empty-key path is defensive only.")
 endif()
 
+# A task watchdog that only prints cannot recover the device and captures no
+# post-mortem record: the panic/reboot path is mandatory (REQ-002-06).
+if(NOT CONFIG_ESP_TASK_WDT_PANIC)
+    message(FATAL_ERROR
+        "CONFIG_ESP_TASK_WDT_PANIC must be enabled: the task watchdog has to "
+        "panic and reboot (REQ-002-06). Delete sdkconfig and re-configure "
+        "from sdkconfig.defaults.")
+endif()
+
 # Wi-Fi backend without an SSID is a configuration contradiction.
 if(CONFIG_APP_NET_BACKEND_WIFI AND "${CONFIG_APP_WIFI_SSID}" STREQUAL "")
     message(FATAL_ERROR

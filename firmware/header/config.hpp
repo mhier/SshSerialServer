@@ -59,6 +59,9 @@ constexpr std::uint32_t kFanStallTimeMs = static_cast<std::uint32_t>(CONFIG_APP_
 constexpr std::uint32_t kFanStallRetryMs = static_cast<std::uint32_t>(CONFIG_APP_FAN_STALL_RETRY_MS);
 constexpr const char *kFanNamespace = CONFIG_APP_NVS_FAN_NAMESPACE;
 
+/* --- Post-mortem (SPEC-002) ------------------------------------------------- */
+constexpr const char *kPostmortemNamespace = CONFIG_APP_NVS_POSTMORTEM_NAMESPACE;
+
 /* --- RPi control (SPEC-009) ------------------------------------------------ */
 constexpr int kRpiPwrGpio = CONFIG_APP_RPI_PWR_GPIO;
 constexpr int kRpiBootSelGpio = CONFIG_APP_RPI_BOOT_SEL_GPIO;

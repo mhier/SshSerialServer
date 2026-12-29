@@ -275,6 +275,10 @@ menu "ESP32SerialConsole application"
     string "Fan setting NVS namespace"
     default "fanconf"
 
+  config APP_NVS_POSTMORTEM_NAMESPACE
+    string "Post-mortem NVS namespace"
+    default "postmort"
+
   # --- Lifecycle (SPEC-008, REQ-002-05) ---------------------------------------
   config APP_MARK_VALID_GRACE_MS
     int "Health-marking grace period (ms)"

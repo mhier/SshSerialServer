@@ -112,7 +112,15 @@ Pure `key: value` lines, one per line, no headers (2026-12-12 decision), so
 `hostname`, `rssi` (WiFi) or `eth_link` (QEMU/Ethernet), `fan_mode`,
 `fan_state`, `fan_duty_pct`, `fan_setpoint_rpm` (closed loop only),
 `fan_setting_source`, `fan_rpm`, `fan_tacho_hz`, `keys`, `sessions`,
-`ota_slot`, `ota_state`.
+`ota_slot`, `ota_state`, `postmortem`.
+
+`postmortem: none` when no task-watchdog post-mortem record is stored
+(`REQ-002-06`); otherwise `postmortem: present` followed by the record fields:
+`postmortem_uptime_s`, `postmortem_failed_cores` (`0x` bitmask, bit 0 = CPU 0),
+`postmortem_running_core0`, `postmortem_running_core1` and one
+`postmortem_task<n>` line per task that did not reset the watchdog, as
+`<task> (CPU 0|1|0/1)`. Presenting the record clears it, so a later `status`
+reports `postmortem: none` and the next crash stores fresh data.
 
 ## `bootsel` output and state (`REQ-007-08`)
 

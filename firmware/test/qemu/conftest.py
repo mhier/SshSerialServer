@@ -135,23 +135,25 @@ def _build_image(name: str, seed_key_line: str, version_override: str = "",
     content = "\n".join(lines) + "\n"
     fragment.write_text(content)
 
+    defaults_paths = [
+        FIRMWARE_DIR / "sdkconfig.defaults",
+        FIRMWARE_DIR / "sdkconfig.defaults.qemu",
+        fragment,
+    ]
     # kconfgen loads the defaults files but lets an existing sdkconfig win
-    # over them, so an incremental build silently ignores a changed
-    # fragment. When the fragment differs from the previous run, drop the
-    # sdkconfig: it is regenerated from the defaults and the build
+    # over them, so an incremental build silently ignores a changed fragment
+    # or changed defaults file. When either differs from the previous run,
+    # drop the sdkconfig: it is regenerated from the defaults and the build
     # recompiles the parts the configuration affects.
+    stamp = content + "\n---\n" + "\n---\n".join(path.read_text() for path in defaults_paths)
     marker = build / "sdkconfig.fragment"
-    if not marker.exists() or marker.read_text() != content:
+    if not marker.exists() or marker.read_text() != stamp:
         sdkconfig = build / "sdkconfig"
         if sdkconfig.exists():
             sdkconfig.unlink()
-        marker.write_text(content)
+        marker.write_text(stamp)
 
-    defaults = ";".join([
-        str(FIRMWARE_DIR / "sdkconfig.defaults"),
-        str(FIRMWARE_DIR / "sdkconfig.defaults.qemu"),
-        str(fragment),
-    ])
+    defaults = ";".join(str(path) for path in defaults_paths)
     # The project requires the "Unix Makefiles" generator and keeps its
     # installed dependencies in the build directory (SPEC-001-10); an image
     # build shares the directory of the build that runs this suite.

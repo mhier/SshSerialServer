@@ -1,12 +1,12 @@
 /* app_main.cpp - boot sequence (SPEC-002, REQ-002-01).
  *
  * Boot step order: RPi control safe states first (REQ-007-01), then NVS +
- * keyring, LittleFS, host key, network, SSH server, fan, UART2 history
- * reader, health marking. Failures of steps 1-5 are fatal and logged with
- * the ESP-IDF error name (the boot stops with a periodic error log so the
- * device stays diagnosable on UART0); steps 6-7 log a warning and continue
- * (the SSH server must stay reachable). Boot diagnostics per REQ-002-04
- * are emitted on UART0 only. */
+ * post-mortem store + keyring, LittleFS, host key, network, SSH server, fan,
+ * UART2 history reader, health marking. Failures of steps 1-5 are fatal and
+ * logged with the ESP-IDF error name (the boot stops with a periodic error
+ * log so the device stays diagnosable on UART0); steps 6-7 log a warning and
+ * continue (the SSH server must stay reachable). Boot diagnostics per
+ * REQ-002-04 are emitted on UART0 only. */
 #include <cstdarg>
 #include <cstdio>
 
@@ -24,6 +24,7 @@
 #include "keyring.hpp"
 #include "netif.hpp"
 #include "ota_update.hpp"
+#include "postmortem.hpp"
 #include "rpi_control.hpp"
 #include "serial_bridge.hpp"
 #include "ssh_server.hpp"
@@ -120,6 +121,14 @@ extern "C" void app_main()
     }
     if (err != ESP_OK) {
         fatal("nvs_flash_init", err);
+    }
+    /* A task-watchdog crash of the previous boot is stored in NVS here, in
+     * normal context and before anything else touches NVS (REQ-002-06). */
+    {
+        const esp_err_t pm_err = postmortem_boot();
+        if (pm_err != ESP_OK) {
+            ESP_LOGW(TAG, "post-mortem store failed (%s); continuing", esp_err_to_name(pm_err));
+        }
     }
     err = keyring_init();
     if (err != ESP_OK) {

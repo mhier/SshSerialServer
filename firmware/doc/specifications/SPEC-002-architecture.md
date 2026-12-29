@@ -193,10 +193,23 @@ cleanup via RAII, "session closed (reason), free heap: N" log (`REQ-003-07`).
 ### Termination
 
 There is no graceful shutdown path: `reboot` and the post-update reboot call
-`esp_restart()`; a hang is resolved by the task watchdog. Power loss at any
-point is safe: the keyring uses a write-then-compact protocol, `otadata`
-switches only on commit, and the fan record is a single NVS blob
-(`REQ-004-04`, `REQ-006-04`, `REQ-009-06`).
+`esp_restart()`; a hang is resolved by the task watchdog, which panics and
+reboots (`CONFIG_ESP_TASK_WDT_PANIC`, `REQ-002-06`). Power loss at any point
+is safe: the keyring uses a write-then-compact protocol, `otadata` switches
+only on commit, and the fan record is a single NVS blob (`REQ-004-04`,
+`REQ-006-04`, `REQ-009-06`).
+
+### Task-watchdog post-mortem
+
+When the task watchdog fires, `esp_task_wdt_isr_user_handler()` (`src/postmortem.cpp`,
+weak IDF hook) runs in the WDT ISR just before the panic: it records the uptime,
+the failing cores, the tasks that did not reset the watchdog and the tasks
+running on both cores into an `RTC_NOINIT_ATTR` struct (no flash, no lock; the
+magic word is written last). The reboot preserves RTC memory. On the next boot
+`postmortem_boot()` (inside boot step 1, after NVS init) copies the capture
+into the `postmort`, `record` NVS blob only when none is stored (write-once, no
+flash wear on repeated crashes) and clears the capture; `status` presents the
+record and then erases the NVS entry (`REQ-002-06`, `REQ-005-05`).
 
 ## Task model
 
@@ -237,8 +250,9 @@ task. No task ever blocks indefinitely: every wait has a timeout
 - **Key material**: SSH wire-format key blobs; fingerprints = SHA256 over the
   decoded blob, Base64 without padding, `SHA256:` prefix (`REQ-004-07`),
   matching `ssh-keygen -lf` on the host.
-- **NVS records**: namespace `sshkeys` (`key/<n>` blobs, SPEC-005) and
-  `fanconf` (one versioned record, SPEC-011).
+- **NVS records**: namespace `sshkeys` (`key/<n>` blobs, SPEC-005),
+  `fanconf` (one versioned record, SPEC-011) and `postmort` (`record`, one
+  task-watchdog post-mortem record, `REQ-002-06`).
 - **Flash layout**: partition table in `SPEC-001-06`.
 
 ## Static memory budget (counted against NFR-000-06)
@@ -251,6 +265,7 @@ task. No task ever blocks indefinitely: every wait has a timeout
 | keyring table | 16 entries, worst case ~12 KB (RSA-4096 blobs + comments) |
 | task stacks + TCBs | ~19.5 KB |
 | fan/OTA/control state | ~1 KB (tacho edge ring 512 B) |
+| post-mortem capture | 152 B (RTC no-init memory, outside the DRAM budget) |
 
 App image must stay below 1 310 720 B (`NFR-000-06` acceptance, `SPEC-001-09`);
 init RAM fits the ESP32 DRAM budget with wolfSSL/wolfSSH and lwIP active

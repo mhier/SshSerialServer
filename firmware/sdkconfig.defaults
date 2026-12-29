@@ -1,9 +1,10 @@
 # Shipped configuration (SPEC-001-07). 4 MB flash, custom partition table,
 # rollback-enabled bootloader, size optimisation, Bluetooth off, task watchdog
-# on with the 9 s timeout decided 2026-12-12. SD/SPI-FFat are not enabled and
-# therefore not linked; LittleFS comes from the joltwallet/littlefs managed
-# component. The C++ standard is gnu++2b (IDF 5.5 default, above the required
-# C++20); -fno-exceptions/-fno-rtti are set by src/CMakeLists.txt.
+# on with the 9 s timeout decided 2026-12-12 and panic/reboot on timeout.
+# SD/SPI-FFat are not enabled and therefore not linked; LittleFS comes from
+# the joltwallet/littlefs managed component. The C++ standard is gnu++2b
+# (IDF 5.5 default, above the required C++20); -fno-exceptions/-fno-rtti are
+# set by src/CMakeLists.txt.
 
 CONFIG_IDF_TARGET="esp32"
 
@@ -19,8 +20,14 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
 CONFIG_BT_ENABLED=n
 
+# The watchdog has to recover the device: without PANIC it only prints a
+# backtrace and the device stays hung. The panic reboots via
+# CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT and leaves the post-mortem record for
+# the next boot (REQ-002-06).
 CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=9
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 

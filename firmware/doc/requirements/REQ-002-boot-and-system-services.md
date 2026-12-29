@@ -9,7 +9,8 @@
 
 `app_main()` initialises, in this order, before the device is considered up:
 
-1. NVS (`nvs_flash_init()`, erase+retry on `NO_FREE_PAGES`/`NEW_VERSION_FOUND`).
+1. NVS (`nvs_flash_init()`, erase+retry on `NO_FREE_PAGES`/`NEW_VERSION_FOUND`),
+   then the task-watchdog post-mortem store (`REQ-002-06`).
 2. LittleFS mount on the data partition.
 3. Host key load/create (see `REQ-003`).
 4. Network backend bring-up (see `REQ-010`).
@@ -28,8 +29,10 @@ steps 6–7 log a warning and continue (the SSH server must stay reachable).
 ## REQ-002-02 — Persistent key/value storage in NVS (Must)
 
 - NVS is used for the authorized-key keyring (namespace `sshkeys`, see
-  `REQ-004`) and for the **fan speed setting** (namespace `fanconf`, see
-  `REQ-009-06`), plus small counters/flags (e.g. boot-count diagnostics).
+  `REQ-004`), the **fan speed setting** (namespace `fanconf`, see `REQ-009-06`)
+  and the task-watchdog post-mortem record (namespace `postmort`, one `record`
+  blob, see `REQ-002-06`), plus small counters/flags (e.g. boot-count
+  diagnostics).
 - NVS must survive OTA updates unchanged; the update path never erases NVS.
 - NVS handles are opened lazily and closed when unused (RAII,
   `NFR-000-13`); a single NVS partition is shared by the namespaces.
@@ -60,7 +63,9 @@ At boot the ESP32 logs (UART0 only):
 - number of authorized keys (all equal; origins shown per key in `key list`) — **not** the keys themselves,
 - loaded fan setting (mode `open`/`closed` plus duty or setpoint, and whether it
   came from NVS or was defaulted),
-- free heap after initialisation.
+- free heap after initialisation,
+- a stored task-watchdog post-mortem record from the previous boot (see
+  `REQ-002-06`), when one was captured.
 
 **Verification:** QEMU test 1 asserts version, mount result and host-key
 fingerprint lines.
@@ -88,6 +93,16 @@ fingerprint lines.
 - A hung SSH session (blocking wolfSSH I/O) must not starve the watchdog: the
   socket receive has a timeout, so a dead peer frees the session instead of
   hanging the task forever.
+- **A timeout panics and reboots** (`CONFIG_ESP_TASK_WDT_PANIC=y` with
+  `CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y`): a printing-only watchdog leaves a
+  hung device unreachable, so the build fails when the panic option is off.
+- **Post-mortem record:** the watchdog ISR captures, in RTC no-init memory
+  (ISR-safe: no flash, no lock), the uptime, the failing cores, the tasks that
+  did not reset the watchdog and the tasks running on both cores. The next
+  boot (step 1 of `REQ-002-01`) stores the capture in NVS **only when no
+  record is stored yet**, so consecutive crashes and reboots cause no further
+  flash writes; `status` presents the record and then clears it
+  (`REQ-005-05`), which re-arms the store for the next crash.
 
 **Verification:** QEMU test: kill the client mid-session → device accepts a
 new connection within the socket timeout.

@@ -139,7 +139,14 @@ document set refers to a menu entry.
   `fan_rpm`, `fan_tacho_hz`,
 - `keys` (count of authorized keys, all equal), `sessions` (fixed at 1),
 - `ota_slot` (running partition label), `ota_state`
-  (`valid`/`pending_verify`/`rollback`).
+  (`valid`/`pending_verify`/`rollback`),
+- `postmortem` (`present`/`none`): the task-watchdog post-mortem record of the
+  previous boot (`REQ-002-06`). When a record is stored, `status` reports
+  `postmortem_uptime_s`, `postmortem_failed_cores` (bitmask, bit 0 = CPU 0),
+  `postmortem_running_core0`, `postmortem_running_core1` and one
+  `postmortem_task<n>` line per task that did not reset the watchdog, with
+  its CPU; the record is cleared after it has been presented, so the next
+  crash stores fresh data.
 
 ## REQ-005-06 — Help text content (Must)
 
