@@ -82,11 +82,15 @@ sustained: ~120 B per 10 ms poll vs 4096 B capacity, `REQ-008-08`).
   the forward ring (never lost) and follow the replay; the snapshot is then
   written to the channel before live bytes, so the session never starts with
   a blank screen.
-- Loop (5-10 ms polling, short timeouts, never blocking): channel input ->
-  scan for the escape -> write to UART2; forward ring -> channel send;
-  channel EOF check; watchdog feed. One-way latency <= 50 ms
-  (`NFR-000-07`); no byte drops at 115200 sustained (driver ring +
-  immediate drain, `REQ-008-01/08`).
+- Loop (10 ms polling, i.e. one tick at the 100 Hz tick rate; short
+  timeouts, never blocking): channel input -> scan for the escape -> write
+  to UART2; forward ring -> channel send; channel EOF check; watchdog feed.
+  The pacing delay must block for at least one tick: a sub-tick value such
+  as 5 ms rounds to 0 ticks, `vTaskDelay(0)` only yields to the same
+  priority, and the loop starves the idle task and the UART reader (the
+  task watchdog would then panic). One-way latency <= 50 ms (`NFR-000-07`);
+  no byte drops at 115200 sustained (driver ring + immediate drain,
+  `REQ-008-01/08`).
 - Escape: `CONFIG_APP_BRIDGE_ESCAPE` (default Ctrl-], 0x1D) is detected
   **only on channel -> UART2 input bytes** (2026-12-12 decision): replayed
   and live Pi output is never scanned, so a 0x1D inside the history simply

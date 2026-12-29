@@ -387,9 +387,10 @@ void serial_bridge_run(util::SshChannel &ch, BridgeResult &out)
     }
 #endif
 
-    /* Loop: 5-10 ms polling, short timeouts, never blocking. One-way latency
-     * <= 50 ms (NFR-000-07); raw transparency: no CR/LF translation, no echo,
-     * no line editing, no banner injected into the bridged stream. */
+    /* Loop: 10 ms polling (one tick of the 100 Hz tick rate), short timeouts,
+     * never blocking. One-way latency <= 50 ms (NFR-000-07); raw
+     * transparency: no CR/LF translation, no echo, no line editing, no banner
+     * injected into the bridged stream. */
     while (true) {
         /* Channel input -> UART2. The escape is detected only on these bytes
          * (2026-12-12 decision): replayed and live Pi output is never
@@ -434,7 +435,11 @@ void serial_bridge_run(util::SshChannel &ch, BridgeResult &out)
             break;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(5));
+        /* Block for at least one tick: pdMS_TO_TICKS(5) rounds to 0 ticks at
+         * the 100 Hz tick rate, so vTaskDelay(0) only yields to the same
+         * priority; the loop would spin at full CPU and starve the idle task
+         * and the UART reader (REQ-008-04, NFR-000-07). */
+        vTaskDelay(pdMS_TO_TICKS(10));
         esp_task_wdt_reset(); /* the bridge runs inside the SSH task */
     }
 
