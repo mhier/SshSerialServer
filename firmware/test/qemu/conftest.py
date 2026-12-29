@@ -387,6 +387,36 @@ class QemuDevice:
             start = max(0, mark - self._base)
             return "".join(self._lines[start:])
 
+    def wait_for_log(self, mark: int, pattern: str, count: int = 1,
+                     timeout: float = BOOT_TIMEOUT_S,
+                     watch_crash: bool = False) -> list[str]:
+        """Wait until `pattern` matched at least `count` lines after `mark`."""
+        rx = re.compile(pattern)
+        deadline = time.time() + timeout
+        with self._cond:
+            while True:
+                start = max(0, mark - self._base)
+                matches: list[str] = []
+                for line in self._lines[start:]:
+                    if rx.search(line):
+                        matches.append(line)
+                    elif watch_crash and CRASH_RE.search(line):
+                        raise QemuCrash(
+                            f"QEMU {self.name} panicked while waiting for "
+                            f"{pattern!r}: {line.strip()}")
+                if len(matches) >= count:
+                    return matches
+                if self._eof:
+                    pytest.fail(
+                        f"QEMU {self.name} exited while waiting for "
+                        f"{pattern!r} after log mark")
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    pytest.fail(
+                        f"timeout waiting for {pattern!r} (count {count}) "
+                        f"on QEMU {self.name}")
+                self._cond.wait(min(remaining, 0.5))
+
     def boot(self) -> None:
         """Wait until the firmware is up and the emulated Ethernet has an IP
         (SSH is only reachable from the host after DHCP)."""

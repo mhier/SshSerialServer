@@ -145,3 +145,30 @@ def test_history_disabled_blank_start(images, client_key):  # noqa: ARG001
     assert proc.returncode == 0, err.decode(errors="replace")
     assert out == b"", "console must start blank with history disabled"
     dev.stop()
+
+def test_bridge_input_before_escape(qemu, client_key):  # noqa: ARG001
+    """QEMU-09: input bytes before the escape in the same channel chunk are
+    handled before the escape ends the bridge (no truncation of the chunk, no
+    local echo). Covers REQ-008-02, REQ-008-04."""
+    replay = b"bridge ready for input\r\n"
+    feed(client_key, qemu.port, replay)
+
+    proc = subprocess.Popen(
+        ["ssh", *ssh_args(client_key, qemu.port),
+         "console@127.0.0.1", "console"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        qemu.wait_for(r"console session started", timeout=30)
+        proc.stdin.write(b"typed before the escape\r\n\x1d")
+        proc.stdin.flush()
+        out, err = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        raise AssertionError("console session did not end on Ctrl-]")
+    assert proc.returncode == 0, err.decode(errors="replace")
+    # The channel carries the replayed Pi output only: input is forwarded to
+    # UART2 and never echoed into the SSH stream.
+    assert out == replay, out
+    qemu.wait_for(r"bridge closed \(escape\)", timeout=30)

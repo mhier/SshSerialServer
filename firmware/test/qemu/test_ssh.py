@@ -35,6 +35,13 @@ def test_ssh_auth(qemu, client_key):  # noqa: ARG001
     assert pty_help.returncode == 0, pty_help.stderr
     assert "PTY allocation request failed" not in pty_help.stderr, pty_help.stderr
 
+    # Subsystem requests (e.g. SFTP) are answered with failure and the
+    # connection closes cleanly without disturbing the server (REQ-003-04).
+    subsystem = ssh_run(client_key, qemu.port, "sftp", extra_opts=["-s"])
+    assert subsystem.returncode != 0, "subsystem request must be refused"
+    assert "subsystem request failed" in subsystem.stderr, subsystem.stderr
+    assert ssh_run(client_key, qemu.port, "status").returncode == 0
+
     # A wrong key is rejected.
     wrong = client_key.with_name("wrong_key")
     if not wrong.exists():
