@@ -237,6 +237,10 @@ to 12 V, maximum 12.6 V"). The host must therefore supply the pull-up:
 * R4 10k pull-up on IO0, R5 10k pull-up on EN, C9 1 µ on EN. The 100 n `C7` was
   **removed** — it was redundant next to C9, which alone sets the EN delay.
 
+* Host-side monitor/reset helper: `firmware/scripts/esp32_monitor.py` (needs
+  pyserial) drives EN/IO0 over the same FTDI port and streams the console;
+  keys `r` reset, `b` bootloader, `q` quit.
+
 ## Thermal design of U2 (`LD1117V33`, SOT-223)
 
 U2 is the only real heat source: it burns the full 5 V → 3.3 V drop as heat.
