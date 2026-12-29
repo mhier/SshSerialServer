@@ -1,11 +1,13 @@
 /* ssh_server.hpp - SSH server (SPEC-006, module "ssh_server").
  *
- * The wolfSSH server task: accept loop, public-key-only authentication
- * against the keyring, channel-request routing (shell/exec/scp/subsystem/
- * pty) and leak-free per-session cleanup. One statically created FreeRTOS
- * task (priority 7, stack 8192 B); exactly one session is served at a time
- * (wolfSSH is blocking, REQ-003-05). A fresh WOLFSSH_CTX is built per session
- * so `hostkey regen` takes effect from the next handshake. */
+ * The single wolfSSH server task: a non-blocking event loop that multiplexes
+ * two fixed session slots (the exclusive console bridge slot and the command
+ * slot) over a static connection table, public-key-only authentication against
+ * the keyring, channel-request routing (shell/exec/scp/subsystem/pty) and
+ * leak-free per-session cleanup. One statically created FreeRTOS task
+ * (priority 7, stack 8192 B); the library stays compiled SINGLE_THREADED. A
+ * fresh WOLFSSH_CTX is built per connection so `hostkey regen` takes effect
+ * from the next handshake. */
 #pragma once
 
 #include "esp_err.h"

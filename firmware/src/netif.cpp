@@ -408,9 +408,10 @@ int netif_create_listen_socket(std::uint16_t port)
         errno = e;
         return -1;
     }
-    /* Backlog 1 makes the single-session limitation visible at the TCP level
-     * (REQ-003-05): a second connection waits until the first session ends. */
-    if (::listen(fd, 1) != 0) {
+    /* Backlog 4 matches the SSH connection table bound (SPEC-006): waiting
+     * command connections are accepted by the SSH task promptly instead of
+     * sitting in the TCP backlog (REQ-003-05). */
+    if (::listen(fd, 4) != 0) {
         const int e = errno;
         ::close(fd);
         errno = e;

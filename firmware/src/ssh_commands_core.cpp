@@ -15,6 +15,7 @@ constexpr std::size_t kMaxTokens = 8;
 
 const CommandDoc kCommandTable[] = {
     {Verb::Console, "console | serial", "connect to the Raspberry-Pi serial console (or run ssh without a command)"},
+    {Verb::Console, "console kill", "terminate an active console session (one console session at a time)"},
     {Verb::Restart, "restart", "restart the Raspberry Pi"},
     {Verb::Recovery, "recovery", "restart the Raspberry Pi into recovery"},
     {Verb::BootSel, "bootsel recovery|normal", "assert/release BOOT_SEL without rebooting the Pi"},
@@ -94,6 +95,29 @@ std::optional<std::int32_t> parse_uint(std::string_view tok)
     return static_cast<std::int32_t>(value);
 }
 
+RequestClass classify_request(bool shell_requested, bool pty_requested, bool scp_requested,
+                              std::string_view exec_command)
+{
+    if (scp_requested) {
+        return RequestClass::Command;
+    }
+    if (!exec_command.empty()) {
+        std::string_view tokens[2];
+        const std::size_t n = util::tokenize(exec_command, tokens, 2);
+        /* Only the bare bridge verb claims the console slot; `console kill`
+         * and every rejected form carry an argument and run as a command. */
+        if (n == 1 && (util::iequals(tokens[0], "console") || util::iequals(tokens[0], "serial"))) {
+            return RequestClass::Console;
+        }
+        return RequestClass::Command;
+    }
+    if (shell_requested) {
+        return pty_requested ? RequestClass::Console : RequestClass::Command;
+    }
+    /* No session request at all: the command slot answers it and closes. */
+    return RequestClass::Command;
+}
+
 Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_commands)
 {
     /* The exec command string length is bounded; an over-long command is
@@ -142,14 +166,30 @@ Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_com
         return err("unknown command");
     }
 
-    const bool no_args = (c.verb == Verb::Console || c.verb == Verb::Restart ||
-                          c.verb == Verb::Recovery || c.verb == Verb::Status ||
-                          c.verb == Verb::Reboot || c.verb == Verb::Exit);
+    const bool no_args = (c.verb == Verb::Restart || c.verb == Verb::Recovery ||
+                          c.verb == Verb::Status || c.verb == Verb::Reboot ||
+                          c.verb == Verb::Exit);
     if (no_args && n > 1) {
         return err("command takes no arguments");
     }
 
     switch (c.verb) {
+    case Verb::Console: {
+        /* `console`/`serial` opens the bridge; `console kill` terminates the
+         * active bridge session from the command slot (SPEC-007, SPEC-010). */
+        if (n == 1) {
+            c.console_sub = ConsoleSub::Bridge;
+            break;
+        }
+        if (!util::iequals(tokens[1], "kill")) {
+            return err("unknown console sub-command");
+        }
+        if (n > 2) {
+            return err("usage: console kill");
+        }
+        c.console_sub = ConsoleSub::Kill;
+        break;
+    }
     case Verb::BootSel: {
         /* Bare "bootsel" reports; the sub-command is exactly one token. */
         if (n == 1) {
@@ -276,7 +316,6 @@ Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_com
         }
         break;
     }
-    case Verb::Console:
     case Verb::Restart:
     case Verb::Recovery:
     case Verb::Status:

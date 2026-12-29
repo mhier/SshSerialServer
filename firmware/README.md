@@ -11,8 +11,9 @@ project code) - see `doc/specifications/SPEC-000-coding-standard.md`.
 
 Implemented and covered by automated tests: boot and logging, Ethernet with
 static and DHCP addressing, Ed25519 host key in LittleFS, SSH server with
-keyring-based user authentication, the console command set, Raspberry Pi
-control, serial bridge, fan control and OTA update over SCP.
+keyring-based user authentication and two concurrent session slots (console
+bridge and commands), the console command set, Raspberry Pi control, serial
+bridge, fan control and OTA update over SCP.
 
 Verification has two layers, both driven by CTest (see *Build and test*):
 Catch2 host unit tests for the platform-independent cores and the pytest
@@ -117,8 +118,76 @@ ssh -p 22 console@<device>
 
 The `console` exec command (`ssh -p 22 console@<device> console`) gives the
 same bridge for scripts; when used interactively it needs `-t` for the raw
-terminal behaviour. The bridge ends with `Ctrl-]` or when the SSH channel
-closes.
+terminal behaviour. The bridge ends with `Ctrl-]`, when the SSH channel
+closes, or when a parallel command session runs `console kill`.
+
+Two SSH sessions are served concurrently: one console bridge session and one
+command session. The console slot is exclusive, so a second `console` request
+while a bridge is active is refused with an error naming `console kill` and a
+non-zero exit status; the active bridge is unaffected. `console kill` ends the
+active bridge session and frees the console slot (with no active bridge it
+reports that none was active); both cases exit 0.
+
+Commands (`status`, `fan`, `restart`, `recovery`, `bootsel`, `scp` and the key
+and host-key commands) run in parallel to an active bridge session: their
+output goes only to their own SSH channel and never into the bridged Pi
+stream. Further command requests wait for the command slot and run when the
+running command finishes; they are never refused.
+
+`reboot` and a committed `scp` update end all sessions (the console bridge and
+every waiting command) and restart the device.
+
+## Commands
+
+Every action is one `ssh -p <port> <user>@<device> "<command>"` invocation;
+`ssh` without a command prints the same list and opens the console when a PTY
+is allocated (`REQ-005`, `SPEC-007`):
+
+| Command | Effect |
+| --- | --- |
+| `console` | bridge the Raspberry Pi console (alias `serial`) |
+| `console kill` | terminate the active console bridge session and free the console slot |
+| `restart` | power-cycle the Raspberry Pi |
+| `recovery` | power-cycle the Raspberry Pi into recovery |
+| `bootsel recovery` | assert BOOT_SEL without a power pulse |
+| `bootsel normal` | release BOOT_SEL without a power pulse |
+| `bootsel` | report the BOOT_SEL level |
+| `status` | status lines, one `key: value` per line |
+| `fan` | fan mode and live state |
+| `fan <rpm>` | closed-loop setpoint (persisted) |
+| `fan duty <pct>` | open-loop fixed duty (persisted) |
+| `fan on` / `fan off` | enable from the stored setting / stop the drive |
+| `key list` | list the authorized keys |
+| `key add <line>` | add an authorized_keys line |
+| `key remove <index or SHA256:fp>` | remove one key |
+| `key clear yes` | remove all keys except the session's own |
+| `hostkey fp` | print the host-key fingerprint |
+| `hostkey regen` | rotate the host key |
+| `reboot` | reboot the device |
+| `exit` / `quit` | close the session |
+| `help` | print the help text |
+
+`status` reports `sessions` (number of occupied session slots, 1 or 2 because
+`status` itself runs in the command slot; waiting connections are not
+sessions) and `console_session` (`active` while the console bridge slot is
+occupied, otherwise `none`), next to the version, network, fan, key, OTA and
+post-mortem fields.
+
+## Limitations
+
+- One console bridge session at a time: a second `console` request is refused
+  as described above, and `console kill` from a parallel command session ends
+  a forgotten one.
+- One command at a time: further command requests wait for the command slot
+  for as long as the running command takes (seconds for `restart`/`recovery`,
+  the whole upload for `scp`). At most four connections are held at once
+  (console session, running command, waiting connections); a connection beyond
+  that bound is refused.
+- `reboot` and a committed `scp` update end every other session.
+- Replayed console history is byte-exact but unlabelled: the client cannot
+  tell replayed Pi output from live output.
+- `restart` and `recovery` cut the Pi's power without a clean shutdown
+  (`shutdown -r now` on the Pi console is the graceful alternative).
 
 ## Field update
 

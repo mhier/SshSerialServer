@@ -270,6 +270,44 @@ void uart_reader_task(void *)
     }
 }
 
+/* --- Console bridge state (REQ-003-05, SPEC-010) ------------------------------
+ * One static bridge instance: the console slot is exclusive. The SSH event
+ * loop steps it; `console kill` from the command slot sets the kill request
+ * in the same task, so a plain flag is enough. */
+bool s_active = false;         /* between bridge_begin() and bridge_end() */
+bool s_kill_requested = false;
+std::size_t s_replay_offset = 0;
+std::size_t s_replay_len = 0;
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+/* The one replay snapshot (console slot exclusive): bytes are taken at bridge
+ * start and go out before live bytes. */
+std::uint8_t s_snapshot[config::kHistoryBytes + config::kHistoryMaxLine];
+#endif
+
+/* A console session attaches to the reader's forward path (REQ-008-08). */
+void bridge_attach()
+{
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    s_bridge_attached.store(true, std::memory_order_release);
+#else
+    /* Degraded mode: the bridge owns RX for its duration only. */
+    const esp_err_t err = uart_driver_install_shared();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "UART2 driver install failed: %s", esp_err_to_name(err));
+        return;
+    }
+    s_bridge_attached.store(true, std::memory_order_release);
+#endif
+}
+
+void bridge_detach()
+{
+    s_bridge_attached.store(false, std::memory_order_release);
+#if !CONFIG_APP_RPI_HISTORY_ENABLE
+    uart_driver_delete(static_cast<uart_port_t>(kUartNum));
+#endif
+}
+
 } /* anonymous namespace */
 
 esp_err_t uart_reader_start()
@@ -320,135 +358,149 @@ bool uart_reader_ready()
 #endif
 }
 
-void bridge_attach()
+bool bridge_begin(util::SshChannel &ch)
 {
-#if CONFIG_APP_RPI_HISTORY_ENABLE
-    s_bridge_attached.store(true, std::memory_order_release);
-#else
-    /* Degraded mode: the bridge owns RX for its duration only. */
-    const esp_err_t err = uart_driver_install_shared();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "UART2 driver install failed: %s", esp_err_to_name(err));
-        return;
+    (void)ch;
+    if (s_active) {
+        /* One bridge at a time: the console slot is exclusive (REQ-003-05). */
+        return false;
     }
-    s_bridge_attached.store(true, std::memory_order_release);
-#endif
-}
-
-void bridge_detach()
-{
-    s_bridge_attached.store(false, std::memory_order_release);
-#if !CONFIG_APP_RPI_HISTORY_ENABLE
-    uart_driver_delete(static_cast<uart_port_t>(kUartNum));
-#endif
-}
-
-void serial_bridge_run(util::SshChannel &ch, BridgeResult &out)
-{
-    out = BridgeResult::Eof;
-
-#if CONFIG_APP_RPI_HISTORY_ENABLE
-    if (!s_reader_ready) {
-        /* Defensive guard: the reader task never started (boot step 7
-         * failed), so the history mutexes do not exist. cmd_console refuses
-         * `console` before calling here (REQ-005-07). */
+    if (!uart_reader_ready()) {
+        /* The history mutexes do not exist when the reader never started
+         * (boot step 7 failed); the console request is refused (SPEC-006). */
         ESP_LOGW(TAG, "console requested but the history reader is not running");
-        return;
+        return false;
     }
-#endif
 
     /* Attach before the snapshot: bytes received during the replay are
      * buffered in the forward ring (never lost) and follow the replay in
      * order (REQ-008-07/08). */
     bridge_attach();
-
-    /* Entry: the history snapshot is written to the channel before live
-     * bytes, so the session never starts with a blank screen. Byte-exact and
-     * unlabelled - no marker, separator, prefix or trailing text (the client
-     * cannot tell replayed from live output; documented limitation). */
+    s_kill_requested = false;
+    s_replay_offset = 0;
 #if CONFIG_APP_RPI_HISTORY_ENABLE
-    {
-        static std::uint8_t snapshot[config::kHistoryBytes + config::kHistoryMaxLine];
-        xSemaphoreTake(s_history_mutex, portMAX_DELAY);
-        const std::size_t snap_len = s_history.snapshot(snapshot, sizeof(snapshot));
-        xSemaphoreGive(s_history_mutex);
-        std::size_t off = 0;
-        while (off < snap_len) {
-            const std::size_t n = (snap_len - off < kReplayChunk) ? (snap_len - off)
-                                                                  : kReplayChunk;
-            if (!ch.write_stdout(std::string_view(reinterpret_cast<const char *>(snapshot + off), n))) {
-                out = BridgeResult::Disconnect;
-                bridge_detach();
-                ESP_LOGI(TAG, "bridge closed (disconnect)");
-                return;
-            }
-            off += n;
+    xSemaphoreTake(s_history_mutex, portMAX_DELAY);
+    s_replay_len = s_history.snapshot(s_snapshot, sizeof(s_snapshot));
+    xSemaphoreGive(s_history_mutex);
+#else
+    s_replay_len = 0;
+#endif
+    s_active = true;
+    return true;
+}
+
+BridgeEvent bridge_step(util::SshChannel &ch)
+{
+    if (!s_active) {
+        /* Defensive: no bridge session to step. */
+        return BridgeEvent::Eof;
+    }
+    if (s_kill_requested) {
+        return BridgeEvent::Killed;
+    }
+
+    /* Replay: the history snapshot goes out before live bytes, so the session
+     * never starts with a blank screen. Byte-exact and unlabelled - no
+     * marker, separator, prefix or trailing text (documented limitation). */
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    while (s_replay_offset < s_replay_len) {
+        const std::size_t room = ch.stdout_room();
+        if (room == 0) {
+            break; /* the next step continues the replay */
         }
+        std::size_t n = s_replay_len - s_replay_offset;
+        if (n > kReplayChunk) {
+            n = kReplayChunk;
+        }
+        if (n > room) {
+            n = room;
+        }
+        const char *const data =
+            reinterpret_cast<const char *>(s_snapshot + s_replay_offset);
+        if (!ch.write_stdout(std::string_view(data, n))) {
+            return BridgeEvent::Disconnect;
+        }
+        s_replay_offset += n;
     }
 #endif
 
-    /* Loop: 10 ms polling (one tick of the 100 Hz tick rate), short timeouts,
-     * never blocking. One-way latency <= 50 ms (NFR-000-07); raw
-     * transparency: no CR/LF translation, no echo, no line editing, no banner
-     * injected into the bridged stream. */
-    while (true) {
-        /* Channel input -> UART2. The escape is detected only on these bytes
-         * (2026-12-12 decision): replayed and live Pi output is never
-         * scanned, so a 0x1D inside the history simply displays. */
-        std::uint8_t in[kIoChunk];
-        const std::size_t n = ch.read_input(in, sizeof(in));
-        bool escaped = false;
-        for (std::size_t i = 0; i < n; ++i) {
-            if (in[i] == config::kBridgeEscape) {
-                escaped = true;
-                break;
-            }
+    /* Channel input -> UART2. The escape is detected only on these bytes
+     * (2026-12-12 decision): replayed and live Pi output is never scanned, so
+     * a 0x1D inside the history simply displays. Every other input byte,
+     * including Ctrl-C, is forwarded unchanged. */
+    std::uint8_t in[kIoChunk];
+    const std::size_t n = ch.read_input(in, sizeof(in));
+    for (std::size_t i = 0; i < n; ++i) {
+        if (in[i] == config::kBridgeEscape) {
+            return BridgeEvent::Escape;
         }
-        if (escaped) {
-            out = BridgeResult::Escape;
-            break;
-        }
-        if (n > 0 && !transport().write(in, n)) {
-            out = BridgeResult::UartError;
-            break;
-        }
+    }
+    if (n > 0 && !transport().write(in, n)) {
+        return BridgeEvent::UartError;
+    }
 
-        /* Pi output -> channel. History-enabled mode: the forward ring (the
-         * reader task fills it). Degraded mode: read UART2 directly - the
-         * bridge owns RX for its duration (REQ-008-08). */
+    /* Pi output -> channel: at most one 256 B chunk per step, and only while
+     * the staging buffer has room. History-enabled mode takes the forward
+     * ring (the reader task fills it); degraded mode reads UART2 directly -
+     * the bridge owns RX for its duration (REQ-008-08). */
+    const std::size_t room = ch.stdout_room();
+    if (room > 0) {
         std::uint8_t fwd[kIoChunk];
-        std::size_t m = 0;
+        std::size_t cap = sizeof(fwd);
+        if (cap > room) {
+            cap = room;
+        }
 #if CONFIG_APP_RPI_HISTORY_ENABLE
-        m = forward_pop(fwd, sizeof(fwd));
+        const std::size_t m = forward_pop(fwd, cap);
 #else
-        m = transport().read(fwd, sizeof(fwd));
+        const std::size_t m = transport().read(fwd, cap);
 #endif
         if (m > 0 &&
             !ch.write_stdout(std::string_view(reinterpret_cast<const char *>(fwd), m))) {
-            out = BridgeResult::Disconnect;
-            break;
+            return BridgeEvent::Disconnect;
         }
-
-        /* Other terminations: channel close/EOF, SSH disconnect. */
-        if (ch.is_eof()) {
-            out = BridgeResult::Eof;
-            break;
-        }
-
-        /* Block for at least one tick: pdMS_TO_TICKS(5) rounds to 0 ticks at
-         * the 100 Hz tick rate, so vTaskDelay(0) only yields to the same
-         * priority; the loop would spin at full CPU and starve the idle task
-         * and the UART reader (REQ-008-04, NFR-000-07). */
-        vTaskDelay(pdMS_TO_TICKS(10));
-        esp_task_wdt_reset(); /* the bridge runs inside the SSH task */
     }
 
+    /* Other terminations: channel close/EOF, SSH disconnect, kill request. */
+    if (ch.is_eof()) {
+        return BridgeEvent::Eof;
+    }
+    if (s_kill_requested) {
+        return BridgeEvent::Killed;
+    }
+    return BridgeEvent::Running;
+}
+
+void bridge_end(BridgeEvent reason)
+{
+    if (!s_active) {
+        return;
+    }
     /* Exit: log on UART0 (never UART2); the bridge never flushes UART2 - the
      * continuous reader keeps draining it; UART2 TX returns to idle-high via
      * the driver. */
     bridge_detach();
-    static const char *const reasons[] = {"escape", "eof", "disconnect", "uart error"};
-    ESP_LOGI(TAG, "bridge closed (%s)", reasons[static_cast<int>(out)]);
+    s_active = false;
+    s_kill_requested = false;
+    s_replay_offset = 0;
+    s_replay_len = 0;
+    static const char *const reasons[] = {"running", "escape", "eof", "disconnect",
+                                          "uart error", "killed"};
+    ESP_LOGI(TAG, "bridge closed (%s)", reasons[static_cast<int>(reason)]);
+}
+
+bool console_session_active()
+{
+    return s_active;
+}
+
+bool console_session_kill()
+{
+    if (!s_active) {
+        return false;
+    }
+    s_kill_requested = true;
+    return true;
 }
 
 #if CONFIG_APP_QEMU_TEST

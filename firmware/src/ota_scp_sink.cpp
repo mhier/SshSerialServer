@@ -15,6 +15,7 @@
 #include "esp_task_wdt.h"
 
 #include "ota_update.hpp"
+#include "util.hpp"
 
 static const char *TAG = "scp-ota";
 
@@ -22,10 +23,6 @@ static const char *TAG = "scp-ota";
  * full target path as the `scp -t` argument and the base name in the C
  * record; both accepted spellings are handled in the NEW_FILE check. */
 constexpr const char *kFirmwareName = "firmware.bin";
-
-/* Same idle bound as the ssh_server accept loops (~120 s without a byte;
- * each retry follows the 1 s socket receive timeout). */
-constexpr int kScpIdleRetries = 120;
 
 /* Set by the FILE_DONE handler once esp_ota_end() + esp_ota_set_boot_partition()
  * succeeded: the image is committed and the device reboots into it, whatever
@@ -43,10 +40,8 @@ extern "C" int ota_scp_sink_recv(WOLFSSH *ssh, int state, const char *basePath,
     (void)aTime;
     (void)totalFileSz;
     (void)fileOffset;
-    (void)ctx;
 
-    /* The transfer runs inside the blocking wolfSSH accept of ota_scp_run();
-     * feed the task watchdog on every state so a long transfer never trips
+    /* Feed the task watchdog on every state so a long transfer never trips
      * it (REQ-002-06). */
     esp_task_wdt_reset();
 
@@ -112,16 +107,18 @@ extern "C" int ota_scp_sink_recv(WOLFSSH *ssh, int state, const char *basePath,
             ota_abort();
             return WS_SCP_ABORT;
         }
-        /* Committed: the reboot decision in ota_scp_run() is based on this
+        /* Committed: the reboot decision in ota_scp_step() is based on this
          * flag, not on the SCP return code (REQ-006-03/04). */
         s_committed = true;
-        /* Announce the reboot before the channel closes (REQ-006-04). Sent
-         * as SSH extended data (the stderr stream) so the SCP
-         * acknowledgement stream stays intact - injected channel data would
-         * be parsed as a protocol error by the scp client. */
-        static const char msg[] = "Update successful; rebooting...\n";
-        wolfSSH_extended_data_send(ssh, reinterpret_cast<byte *>(const_cast<char *>(msg)),
-                                   static_cast<word32>(std::strlen(msg)));
+        /* Announce the reboot before the channel closes (REQ-006-04). Staged
+         * on the stderr stream (SSH extended data) so the SCP acknowledgement
+         * stream stays intact - injected channel data would be parsed as a
+         * protocol error by the scp client; the event loop drains it before
+         * the exit status. */
+        if (ctx != nullptr) {
+            static_cast<util::SshChannel *>(ctx)->write_stderr(
+                "Update successful; rebooting...\n");
+        }
         return WS_SCP_CONTINUE;
     }
 
@@ -136,65 +133,57 @@ extern "C" int ota_scp_sink_recv(WOLFSSH *ssh, int state, const char *basePath,
     }
 }
 
-/* wolfSSH_accept() reports a socket timeout as WS_FATAL_ERROR with the want
- * state in wolfSSH_get_error() (and clears it for the retry). */
-static bool scp_accept_want_more(WOLFSSH *ssh, int r)
+void ota_scp_begin()
 {
-    if (r == WS_WANT_READ || r == WS_WANT_WRITE) {
-        return true;
-    }
-    if (r != WS_FATAL_ERROR) {
-        return false;
-    }
-    const int err = wolfSSH_get_error(ssh);
-    return err == WS_WANT_READ || err == WS_WANT_WRITE;
+    s_committed = false;
 }
 
-bool ota_scp_run(WOLFSSH *ssh, util::SshChannel &ch)
+ScpStep ota_scp_step(WOLFSSH &ssh)
 {
-    (void)ch;
-    /* Drive the SCP receive session: this second wolfSSH_accept runs the
-     * sink to completion (DoScpRequest), invoking ota_scp_sink_recv per
-     * state. With the 1 s socket receive timeout a stalled peer reports the
-     * want state instead of blocking forever; retry while feeding the
-     * watchdog, bounded (REQ-002-06). A client disconnect mid-transfer
-     * surfaces as an error here; ota_abort() releases the slot and the
-     * device stays fully operational (REQ-006-06). */
-    s_committed = false;
-    int r = WS_SUCCESS;
-    int idle_retries = 0;
-    while (true) {
-        r = wolfSSH_accept(ssh);
-        /* Check the commit after every accept return: the peer may close the
-         * channel right after the transfer, which surfaces as an error and
-         * must not abort an already committed update (REQ-006-04). */
-        if (s_committed) {
-            break;
-        }
-        if (!scp_accept_want_more(ssh, r)) {
-            break;
-        }
-        esp_task_wdt_reset();
-        if (++idle_retries >= kScpIdleRetries) {
-            ESP_LOGW(TAG, "peer idle during the scp session; giving up");
-            break;
-        }
+    /* One receive pass on the non-blocking session: wolfSSH_SCP_accept() is
+     * the re-entry point of the SCP sink (the same DoScpRequest() that
+     * wolfSSH_accept() runs after WS_SCP_INIT) and reports the want states
+     * instead of blocking. */
+    const int r = wolfSSH_SCP_accept(&ssh);
+
+    /* Check the commit after every step: the peer may close the channel
+     * right after the transfer, which surfaces as an error and must not abort
+     * an already committed update (REQ-006-04). */
+    if (s_committed) {
+        ESP_LOGI(TAG, "update committed; the session closes, then the device reboots");
+        return ScpStep::Committed;
     }
 
-    if (!s_committed) {
-        if (r != WS_SCP_COMPLETE && r != WS_SUCCESS) {
-            ESP_LOGW(TAG, "scp session ended: %d", r);
+    switch (r) {
+    case WS_WANT_READ:
+    case WS_WANT_WRITE:
+        return ScpStep::Running;
+    case WS_FATAL_ERROR: {
+        const int err = wolfSSH_get_error(&ssh);
+        if (err == WS_WANT_READ || err == WS_WANT_WRITE || err == WS_AUTH_PENDING) {
+            return ScpStep::Running;
         }
-        ota_abort();
-        return false;
+        break;
+    }
+    case WS_SCP_COMPLETE:
+    case WS_SUCCESS:
+        /* The transfer ended without a commit: the peer closed early or the
+         * file was never completed. */
+        ESP_LOGW(TAG, "scp session ended without a committed image");
+        break;
+    default:
+        ESP_LOGW(TAG, "scp session ended: %d", r);
+        break;
     }
 
-    /* Success path: the image is committed and the reboot was announced to
-     * the client (extended data, flushed with the FILE_DONE handler). The
-     * caller releases the client through the SSH protocol (exit status) and
-     * the ssh_server task restarts the device after the cleanup (REQ-006-04,
-     * the `reboot` command pattern). The new image is pending-verify until
-     * its grace period elapses (REQ-002-05). */
-    ESP_LOGI(TAG, "update committed; the session closes, then the device reboots");
-    return true;
+    /* A client disconnect mid-transfer or an aborted transfer: release the
+     * OTA slot and leave a parallel console bridge session unaffected
+     * (REQ-006-06). */
+    ota_abort();
+    return ScpStep::Failed;
+}
+
+void ota_scp_abort()
+{
+    ota_abort();
 }

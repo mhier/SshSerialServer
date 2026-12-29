@@ -1,7 +1,8 @@
 /* ssh_help.hpp - banner and generated help text (SPEC-007, module "ssh_help").
  *
  * The single help text (REQ-005-01/06) is generated from the same command
- * table that drives dispatch, so help cannot drift from the command set. */
+ * table that drives dispatch, so help cannot drift from the command set. The
+ * text goes into the session's output staging buffer (SPEC-006). */
 #pragma once
 
 #include <cstdint>
@@ -21,6 +22,7 @@ struct HelpContext {
     bool crlf = false;
 };
 
-/* Render banner + help text + the exact scp line for the current
- * port/user/hostname + the host-key verification hint (REQ-005-06). */
+/* Render banner + help text (including the `console kill` line) + the exact
+ * scp line for the current port/user/hostname + the host-key verification
+ * hint (REQ-005-06). */
 void ssh_help_render(util::SshChannel &ch, const HelpContext &ctx);

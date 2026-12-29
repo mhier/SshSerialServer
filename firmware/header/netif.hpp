@@ -40,9 +40,10 @@ bool netif_is_ready();
 /* Copy the current IPv4 string; false while no address is held. Non-blocking. */
 bool netif_get_ip_str(char *out, std::size_t cap);
 
-/* Create, bind (INADDR_ANY) and listen on port with backlog 1; returns the fd
- * or -1 (errno set). Backlog 1 makes the single-session limitation visible at
- * the TCP level (REQ-003-05). */
+/* Create, bind (INADDR_ANY) and listen on port with backlog 4; returns the fd
+ * or -1 (errno set). Backlog 4 matches the SSH connection table bound
+ * (SPEC-006): waiting command connections are accepted by the SSH task
+ * promptly instead of sitting in the TCP backlog (REQ-003-05). */
 int netif_create_listen_socket(std::uint16_t port);
 
 /* Current link snapshot (REQ-005-05). */

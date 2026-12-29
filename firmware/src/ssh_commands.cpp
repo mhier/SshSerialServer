@@ -12,11 +12,9 @@
 
 #include "config.hpp"
 #include "esp_log.h"
-#include "esp_task_wdt.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "fan.hpp"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "hostkey.hpp"
 #include "keyring.hpp"
 #include "netif.hpp"
@@ -27,19 +25,16 @@
 #include "ssh_commands_core.hpp"
 #include "ssh_help.hpp"
 
-
 namespace {
 
-/* Copy of the authenticated session's fingerprint: ssh_server hands over a
- * view into its per-session stack buffer, which dangles once the session
- * ends. The copy removes the dangling-view hazard entirely. */
-char s_session_fingerprint[util::kFingerprintMaxLen] = {};
-bool s_reboot_pending = false;
-
-/* Static reply buffers: command output is written straight to the channel;
- * the SSH task is the only caller (single session), so one buffer per module
- * is safe. */
+/* Static reply buffer: one command runs at a time in the command slot, so a
+ * module-scope buffer is safe (SPEC-006). */
 char s_line[192];
+
+CommandOutcome finished(int exit_status)
+{
+    return CommandOutcome{exit_status, true, false};
+}
 
 void out(util::SshChannel &ch, const char *fmt, ...)
 {
@@ -136,7 +131,11 @@ void cmd_status(util::SshChannel &ch)
     out(ch, "fan_rpm: %d", static_cast<int>(live.rpm));
     out(ch, "fan_tacho_hz: %u", static_cast<unsigned>(live.tacho_hz));
     out(ch, "keys: %u", static_cast<unsigned>(keyring_count()));
-    out(ch, "sessions: 1"); /* fixed at 1 (REQ-003-05) */
+    /* `status` itself runs in the command slot, so the count is 1 or 2;
+     * waiting connections are not sessions (REQ-003-05, REQ-005-05). */
+    const bool console_active = console_session_active();
+    out(ch, "sessions: %u", console_active ? 2u : 1u);
+    out(ch, "console_session: %s", console_active ? "active" : "none");
     out(ch, "ota_slot: %s", ota_running_slot());
     out(ch, "ota_state: %s", ota_state_str());
 
@@ -259,7 +258,8 @@ void key_list(util::SshChannel &ch)
     }
 }
 
-int cmd_key(util::SshChannel &ch, const cmd_core::Command &cmd)
+int cmd_key(util::SshChannel &ch, const cmd_core::Command &cmd,
+            std::string_view session_fingerprint)
 {
     switch (cmd.key_sub) {
     case cmd_core::KeySub::List:
@@ -286,7 +286,7 @@ int cmd_key(util::SshChannel &ch, const cmd_core::Command &cmd)
             }
             ref.index = static_cast<std::size_t>(*index);
         }
-        const util::Result r = keyring_remove(ref, s_session_fingerprint);
+        const util::Result r = keyring_remove(ref, session_fingerprint);
         if (!r.ok()) {
             err_out(ch, r.message.data());
             return 1;
@@ -297,7 +297,7 @@ int cmd_key(util::SshChannel &ch, const cmd_core::Command &cmd)
         return 0;
     }
     case cmd_core::KeySub::Clear: {
-        const util::Result r = keyring_clear(s_session_fingerprint);
+        const util::Result r = keyring_clear(session_fingerprint);
         if (!r.ok()) {
             err_out(ch, r.message.data());
             return 1;
@@ -334,34 +334,17 @@ int cmd_bootsel(util::SshChannel &ch, const cmd_core::Command &cmd)
     return 0;
 }
 
-/* --- restart/recovery bounded wait (REQ-007-04) ------------------------------
- * Wait bounded on the sequence handle in 10 ms steps, feeding the watchdog
- * and checking the channel EOF; the reply is sent only after the sequence
- * completes. */
-int wait_sequence(util::SshChannel &ch, const char *kind,
-                  std::optional<SequenceHandle> handle)
+/* --- console kill (REQ-003-05, REQ-008-04) ------------------------------------
+ * Runs in the command slot; the bridge is stepped by the same SSH task, so the
+ * kill request is a plain flag and the next bridge_step() returns Killed
+ * (SPEC-010). */
+void cmd_console_kill(util::SshChannel &ch)
 {
-    if (!handle) {
-        err_out(ch, "a power sequence is already running");
-        return 1;
+    if (console_session_kill()) {
+        out(ch, "console session terminated");
+    } else {
+        out(ch, "no active console session");
     }
-    while (!handle->done() && !handle->timed_out()) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-        esp_task_wdt_reset();
-        if (ch.is_eof()) {
-            /* Client gone; the sequence runs to completion in the background. */
-            return 0;
-        }
-    }
-    if (handle->timed_out()) {
-        err_out(ch, "power sequence timed out");
-        return 1;
-    }
-    out(ch, "%s sequence completed (hard-off %u ms, off-wait %u ms, on-press %u ms)", kind,
-        static_cast<unsigned>(config::kPwrHardOffHoldMs),
-        static_cast<unsigned>(config::kPwrOffWaitMs),
-        static_cast<unsigned>(config::kPwrHoldMs));
-    return 0;
 }
 
 /* --- qemu_uart_feed (test-only, SPEC-007/010) -------------------------------- */
@@ -397,70 +380,64 @@ int cmd_qemu_uart_feed(util::SshChannel &ch, std::string_view arg)
 
 } /* anonymous namespace */
 
-void ssh_commands_set_session_fingerprint(std::string_view fingerprint)
-{
-    std::strncpy(s_session_fingerprint, fingerprint.data(),
-                 sizeof(s_session_fingerprint) - 1);
-    s_session_fingerprint[sizeof(s_session_fingerprint) - 1] = '\0';
-}
-
-bool ssh_commands_reboot_pending()
-{
-    return s_reboot_pending;
-}
-
-int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
+CommandOutcome ssh_commands_start(std::string_view command, util::SshChannel &ch,
+                                  std::string_view session_fingerprint, CommandState &state)
 {
     const cmd_core::Command cmd =
         cmd_core::parse(command, config::kCmdMaxLen, config::kQemuTest);
 
     if (!cmd.error.empty()) {
         err_out(ch, cmd.error.data());
-        return cmd.exit_status;
+        return finished(cmd.exit_status);
     }
 
     switch (cmd.verb) {
-    case cmd_core::Verb::Console: {
-        /* Refuse while the history reader is not running: the session task
-         * would take a mutex that was never created (REQ-005-07). */
-        if (!uart_reader_ready()) {
-            err_out(ch, "console unavailable: the UART history reader is not running");
-            return 1;
+    case cmd_core::Verb::Console:
+        if (cmd.console_sub == cmd_core::ConsoleSub::Kill) {
+            cmd_console_kill(ch);
+            return finished(0);
         }
-        BridgeResult result = BridgeResult::Eof;
-        serial_bridge_run(ch, result);
-        return 0; /* clean end (REQ-005: console exits 0 on clean end) */
-    }
+        /* The bridge is driven by the SSH event loop in the console slot
+         * (SPEC-006): a console request never reaches the dispatcher. */
+        err_out(ch, "console request cannot run in the command slot");
+        return finished(1);
     case cmd_core::Verb::Restart:
+    case cmd_core::Verb::Recovery: {
         if (!rpi_control_ready()) {
             err_out(ch, "rpi control unavailable (initialisation failed)");
-            return 1;
+            return finished(1);
         }
-        return wait_sequence(ch, "restart", rpi_restart());
-    case cmd_core::Verb::Recovery:
-        if (!rpi_control_ready()) {
-            err_out(ch, "rpi control unavailable (initialisation failed)");
-            return 1;
+        const bool restart = (cmd.verb == cmd_core::Verb::Restart);
+        const std::optional<SequenceHandle> handle = restart ? rpi_restart() : rpi_recovery();
+        if (!handle) {
+            err_out(ch, "a power sequence is already running");
+            return finished(1);
         }
-        return wait_sequence(ch, "recovery", rpi_recovery());
+        /* The command slot stays occupied for the sequence duration; the
+         * event loop polls the handle in 10 ms ticks (REQ-007-04). */
+        state.sequence = *handle;
+        state.sequence_kind = restart ? "restart" : "recovery";
+        state.waiting_sequence = true;
+        return CommandOutcome{0, false, false};
+    }
     case cmd_core::Verb::BootSel:
         if (!rpi_control_ready()) {
             err_out(ch, "rpi control unavailable (initialisation failed)");
-            return 1;
+            return finished(1);
         }
-        return cmd_bootsel(ch, cmd);
+        return finished(cmd_bootsel(ch, cmd));
     case cmd_core::Verb::Status:
         cmd_status(ch);
-        return 0;
+        return finished(0);
     case cmd_core::Verb::Fan:
-        return cmd_fan(ch, cmd);
+        return finished(cmd_fan(ch, cmd));
     case cmd_core::Verb::Key:
-        return cmd_key(ch, cmd);
+        return finished(cmd_key(ch, cmd, session_fingerprint));
     case cmd_core::Verb::Hostkey: {
         if (cmd.hostkey_sub == cmd_core::HostkeySub::Regen) {
             if (hostkey_regen() != ESP_OK) {
                 err_out(ch, "host key regeneration failed");
-                return 1;
+                return finished(1);
             }
         }
         char fp[util::kFingerprintMaxLen];
@@ -469,19 +446,18 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
         if (cmd.hostkey_sub == cmd_core::HostkeySub::Regen) {
             out(ch, "warning: clients must update their known_hosts entry");
         }
-        return 0;
+        return finished(0);
     }
-    case cmd_core::Verb::Reboot: {
+    case cmd_core::Verb::Reboot:
         /* Reply and let the session close (exit status, channel close), then
-         * restart from the ssh_server task after the cleanup (SPEC-007). A
-         * restart from here would kill the connection without a close, and
-         * an ssh client would then hang until its own timeout. */
+         * the SSH event loop restarts the device once the session is released
+         * and closes the other sessions (SPEC-006). A restart from here would
+         * kill the connection without a close and the ssh client would hang
+         * until its own timeout. */
         out(ch, "rebooting...");
-        s_reboot_pending = true;
-        return 0;
-    }
+        return CommandOutcome{0, true, true};
     case cmd_core::Verb::Exit:
-        return 0;
+        return finished(0);
     case cmd_core::Verb::Help: {
         char ip[16];
         if (!netif_get_ip_str(ip, sizeof(ip))) {
@@ -495,7 +471,7 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
             .user = config::kSshUser,
         };
         ssh_help_render(ch, ctx);
-        return 0;
+        return finished(0);
     }
 #if CONFIG_APP_QEMU_TEST
     case cmd_core::Verb::QemuUartFeed: {
@@ -503,7 +479,7 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
         const std::size_t space = command.find(' ');
         const std::string_view arg =
             (space == std::string_view::npos) ? std::string_view() : command.substr(space + 1);
-        return cmd_qemu_uart_feed(ch, arg);
+        return finished(cmd_qemu_uart_feed(ch, arg));
     }
 #else
     case cmd_core::Verb::QemuUartFeed:
@@ -512,9 +488,39 @@ int ssh_commands_dispatch(std::string_view command, util::SshChannel &ch)
 #endif
     case cmd_core::Verb::Unknown:
         err_out(ch, "unknown command");
-        return 1;
+        return finished(1);
     }
 
     err_out(ch, "unknown command");
-    return 1;
+    return finished(1);
+}
+
+CommandOutcome ssh_commands_step(CommandState &state, util::SshChannel &ch)
+{
+    if (!state.waiting_sequence) {
+        /* Nothing pending: the command already completed in its start step. */
+        return finished(0);
+    }
+    if (!state.sequence.done() && !state.sequence.timed_out()) {
+        /* A half-closed channel (the OpenSSH client sends EOF right after the
+         * exec request when stdin is not a terminal) still takes the reply;
+         * only a closed channel or a dead connection means the client is
+         * gone - the sequence then runs to completion in the background. */
+        if (!ch.is_closed()) {
+            return CommandOutcome{0, false, false};
+        }
+        state.waiting_sequence = false;
+        return finished(0);
+    }
+
+    state.waiting_sequence = false;
+    if (state.sequence.timed_out()) {
+        err_out(ch, "power sequence timed out");
+        return finished(1);
+    }
+    out(ch, "%s sequence completed (hard-off %u ms, off-wait %u ms, on-press %u ms)",
+        state.sequence_kind, static_cast<unsigned>(config::kPwrHardOffHoldMs),
+        static_cast<unsigned>(config::kPwrOffWaitMs),
+        static_cast<unsigned>(config::kPwrHoldMs));
+    return finished(0);
 }

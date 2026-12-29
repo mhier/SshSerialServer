@@ -14,9 +14,10 @@
 
 namespace {
 
-/* Banner + help buffer. The text is ~900 characters; the buffer leaves room
- * for the banner, the scp line and the host-key hint. */
-constexpr std::size_t kHelpBufLen = 1536;
+/* Banner + help buffer. The text is about 1.5 kB; the buffer leaves room for
+ * a long hostname/version, the scp line and the host-key hint, and the CRLF
+ * expansion below still fits the session's 4 kB output staging buffer. */
+constexpr std::size_t kHelpBufLen = 1792;
 
 } /* anonymous namespace */
 

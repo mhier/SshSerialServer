@@ -5,7 +5,11 @@
  * line-oriented history ring replayed on `console` entry (REQ-008-07) and a
  * forwarding path to the console bridge. Exactly one component reads UART2 at
  * any time (REQ-008-08): the bridge attaches to the reader's forward path
- * instead of creating its own RX. */
+ * instead of creating its own RX.
+ *
+ * The bridge occupies the exclusive console slot (REQ-003-05): one static
+ * bridge instance, started by bridge_begin(), stepped by the SSH event loop
+ * with bridge_step() and released with bridge_end(). */
 #pragma once
 
 #include <cstddef>
@@ -14,13 +18,16 @@
 #include "esp_err.h"
 #include "util.hpp"
 
-/* Why a bridge session ended (REQ-008-04); feeds the
+/* State of the console bridge (REQ-008-04): Running while the session is
+ * alive, otherwise why it ended; the reason feeds the
  * "bridge closed (<reason>)" log. */
-enum class BridgeResult : std::uint8_t {
+enum class BridgeEvent : std::uint8_t {
+    Running,    /* bridge session alive */
     Escape,     /* CONFIG_APP_BRIDGE_ESCAPE on channel input */
     Eof,        /* channel close/EOF */
     Disconnect, /* SSH disconnect */
     UartError,  /* UART error */
+    Killed,     /* `console kill` from the command slot */
 };
 
 /* Start the always-on UART2 history reader task (boot step 7); warning-only
@@ -32,16 +39,35 @@ esp_err_t uart_reader_start();
  * this is false, so the session task never touches a missing history mutex. */
 bool uart_reader_ready();
 
-/* A console session attaches to the reader's forward path (REQ-008-08). */
-void bridge_attach();
-void bridge_detach();
+/* Start a console bridge session for the console slot: attach to the reader's
+ * forward path, take the history snapshot into the static snapshot buffer.
+ * Returns false when the reader is unavailable; the console request is then
+ * refused by the SSH server (SPEC-006). The snapshot is written to the
+ * channel before live bytes, byte-exact and unlabelled. */
+bool bridge_begin(util::SshChannel &ch);
 
-/* Replay the history snapshot, then bridge UART2 <-> channel until
- * escape/EOF/error; returns the reason (REQ-008-04). Runs inside the SSH
- * task. The history snapshot is written before live bytes, byte-exact and
- * unlabelled. The escape is detected only on channel -> UART2 input bytes.
- * The bridge never flushes UART2. */
-void serial_bridge_run(util::SshChannel &ch, BridgeResult &out);
+/* One event-loop step of the bridge: no delay, bounded work. Drains pending
+ * replay bytes into the session's output staging buffer while it has room,
+ * forwards channel input to UART2 (checking the escape), forwards live bytes
+ * while the staging buffer has room, checks channel EOF and the kill request.
+ * Returns Running or the termination reason. */
+BridgeEvent bridge_step(util::SshChannel &ch);
+
+/* Release the bridge state, detach from the forward path and log
+ * "bridge closed (<reason>)" on UART0 (REQ-008-04). The bridge never flushes
+ * UART2. The caller (SPEC-006) sends the session's exit status and frees the
+ * console slot. */
+void bridge_end(BridgeEvent reason);
+
+/* True while a bridge session is active (between bridge_begin() and
+ * bridge_end()); feeds `status: console_session` (SPEC-007). */
+bool console_session_active();
+
+/* Called by `console kill` in the command slot: returns whether a console
+ * session was active and sets the kill request; the next bridge_step()
+ * returns Killed. Both callers are in the single SSH task, so the kill
+ * request is a plain flag (REQ-003-05, REQ-008-04). */
+bool console_session_kill();
 
 #if CONFIG_APP_QEMU_TEST
 /* QEMU-test-only stub transport feed (REQ-008-06, REQ-010-06): accepts

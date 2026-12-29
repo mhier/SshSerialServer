@@ -15,10 +15,10 @@
 #include "esp_err.h"
 
 /* Value type into the static sequence slot (no heap). The handle is an
- * opaque token: the SSH task polls done()/timed_out() in a 10 ms loop while
- * feeding the watchdog and checking the channel EOF (REQ-007-04). The flags
- * are atomic mirrors of the sequence state: written by the RPi task, read by
- * the SSH task without a barrier. */
+ * opaque token: the command-slot connection entry stores it and the SSH event
+ * loop polls done()/timed_out() on its 10 ms tick (REQ-007-04, SPEC-006). The
+ * flags are atomic mirrors of the sequence state: written by the RPi task,
+ * read by the SSH task without a barrier. */
 class SequenceHandle {
 public:
     /* True once the sequence finished (GPIOs back at safe states). */

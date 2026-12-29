@@ -29,6 +29,11 @@ enum class Verb : std::uint8_t {
     QemuUartFeed, /* test-only, parsed when allowed_qemu_commands */
 };
 
+enum class ConsoleSub : std::uint8_t {
+    Bridge, /* "console" / "serial": the bridge, driven by the SSH event loop */
+    Kill,   /* "console kill": ends the active bridge session */
+};
+
 enum class FanSub : std::uint8_t {
     Unknown,
     Show, /* bare "fan" */
@@ -61,6 +66,7 @@ enum class HostkeySub : std::uint8_t {
 
 struct Command {
     Verb verb = Verb::Unknown;
+    ConsoleSub console_sub = ConsoleSub::Bridge;
     FanSub fan_sub = FanSub::Unknown;
     std::optional<std::int32_t> fan_rpm; /* fan <rpm> / fan auto [<rpm>] */
     std::optional<int> fan_pct;          /* fan duty <pct> / fan open [<pct>] */
@@ -74,6 +80,23 @@ struct Command {
 
 /* Strict non-negative decimal integer parse; nullopt on any other input. */
 std::optional<std::int32_t> parse_uint(std::string_view tok);
+
+/* --- Request classification (SPEC-006, SPEC-007) ----------------------------
+ * Which of the two session slots a completed handshake claims (REQ-003-05):
+ *   Console  the console bridge: a shell request with a PTY, or an exec
+ *            `console`/`serial` without an argument;
+ *   Command  every other exec command (including `console kill`), a shell
+ *            request without a PTY and an scp upload.
+ * scp_requested is the WS_SCP_INIT outcome of wolfSSH_accept; exec_command is
+ * empty when no exec was requested. Subsystem requests are refused before the
+ * classification. */
+enum class RequestClass : std::uint8_t {
+    Console,
+    Command,
+};
+
+RequestClass classify_request(bool shell_requested, bool pty_requested, bool scp_requested,
+                              std::string_view exec_command);
 
 /* --- The command table (SPEC-007) -------------------------------------------
  * One static table drives both dispatch and help generation, so help cannot

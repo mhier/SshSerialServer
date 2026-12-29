@@ -53,8 +53,11 @@
 #endif
 
 /* --- Threading and memory --------------------------------------------------
- * One blocking SSH session at a time; no TLS session cache; small stack
- * buffers (more heap, less stack). */
+ * SINGLE_THREADED stays defined: one SSH task multiplexes both session slots
+ * non-blockingly (select loop, one wolfSSH call at a time), so wolfSSL never
+ * sees two callers and needs no threading hooks (WOLFSSL_PTHREADS, mutex and
+ * condition-variable callbacks stay off, SPEC-002 D1, SPEC-006). No TLS
+ * session cache; small stack buffers (more heap, less stack). */
 #define SINGLE_THREADED
 #define NO_SESSION_CACHE
 #define WOLFSSL_SMALL_STACK

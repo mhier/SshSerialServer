@@ -38,20 +38,33 @@ struct Result {
 /* --- SshChannel (SPEC-007) --------------------------------------------------
  * Small channel abstraction over the wolfSSH session channel; implemented by
  * ssh_server over wolfSSH, consumed by the command handlers, the help
- * renderer, the SCP sink and the console bridge. */
+ * renderer, the SCP sink and the console bridge.
+ *
+ * None of the calls blocks: the implementation appends output to the
+ * connection's staging buffers and the SSH event loop drains them into the
+ * socket (SPEC-006). */
 class SshChannel {
 public:
     virtual ~SshChannel() = default;
 
-    /* Write standard output (channel data). False on a broken channel. */
+    /* Write standard output (channel data). False when the output does not fit
+     * the staging buffer (a session error) or the channel is gone. */
     virtual bool write_stdout(std::string_view data) = 0;
-    /* Write the stderr-equivalent (SSH extended data). */
+    /* Write the stderr-equivalent (SSH extended data). False as above. */
     virtual bool write_stderr(std::string_view data) = 0;
-    /* True once the peer signalled channel EOF (or closed). */
+    /* True once the peer signalled channel EOF (or closed). A half-close: the
+     * peer sends no more data, but the channel can still be written to. */
     virtual bool is_eof() = 0;
+    /* True once the channel cannot be written to any more: the peer closed it
+     * or the connection is gone. A half-closed channel (is_eof()) is not
+     * closed. */
+    virtual bool is_closed() = 0;
     /* Read buffered channel input (client -> device); 0 when none pending.
      * Only the console bridge uses this. */
     virtual std::size_t read_input(std::uint8_t *out, std::size_t cap) = 0;
+    /* Bytes write_stdout() still accepts without overflowing. The bridge
+     * produces only as much as fits (SPEC-010). */
+    virtual std::size_t stdout_room() const = 0;
 };
 
 /* --- Tokenising (SPEC-007) --------------------------------------------------
