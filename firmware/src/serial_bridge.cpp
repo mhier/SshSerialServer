@@ -150,8 +150,10 @@ public:
 UartTransport s_uart;
 
 #if CONFIG_APP_QEMU_TEST
-/* Stub transport: fed by serial_bridge_qemu_feed(); TX is discarded (the QEMU
- * test observes the channel side). Ring semantics like the forward ring. */
+/* Stub transport: RX is fed by serial_bridge_qemu_feed(); TX is kept in a
+ * second static ring and drained by serial_bridge_qemu_tx(), so a QEMU test
+ * can assert that channel input reached UART2. Ring semantics like the
+ * forward ring (drop oldest, no heap). */
 class StubTransport : public Transport {
 public:
     StubTransport()
@@ -176,7 +178,20 @@ public:
         xSemaphoreGive(s_mutex);
         return n;
     }
-    bool write(const std::uint8_t *, std::size_t) override { return true; }
+    bool write(const std::uint8_t *data, std::size_t len) override
+    {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        const std::size_t used = tx_head_ - tx_tail_;
+        if (used + len > kCap) {
+            tx_tail_ += used + len - kCap; /* drop oldest */
+        }
+        for (std::size_t i = 0; i < len; ++i) {
+            tx_buf_[(tx_head_ + i) & (kCap - 1)] = data[i];
+        }
+        tx_head_ += len;
+        xSemaphoreGive(s_mutex);
+        return true;
+    }
 
     bool push(const std::uint8_t *data, std::size_t len)
     {
@@ -193,11 +208,27 @@ public:
         return true;
     }
 
+    std::size_t drain_tx(std::uint8_t *out, std::size_t cap)
+    {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        const std::size_t avail = tx_head_ - tx_tail_;
+        const std::size_t n = (avail < cap) ? avail : cap;
+        for (std::size_t i = 0; i < n; ++i) {
+            out[i] = tx_buf_[(tx_tail_ + i) & (kCap - 1)];
+        }
+        tx_tail_ += n;
+        xSemaphoreGive(s_mutex);
+        return n;
+    }
+
 private:
     static constexpr std::size_t kCap = 4096;
     std::uint8_t buf_[kCap];
     std::size_t head_ = 0;
     std::size_t tail_ = 0;
+    std::uint8_t tx_buf_[kCap];
+    std::size_t tx_head_ = 0;
+    std::size_t tx_tail_ = 0;
     StaticSemaphore_t mutex_buffer_;
     SemaphoreHandle_t s_mutex = xSemaphoreCreateBinaryStatic(&mutex_buffer_);
 };
@@ -516,5 +547,10 @@ bool console_session_kill()
 bool serial_bridge_qemu_feed(const std::uint8_t *data, std::size_t len)
 {
     return s_stub.push(data, len);
+}
+
+std::size_t serial_bridge_qemu_tx(std::uint8_t *out, std::size_t cap)
+{
+    return s_stub.drain_tx(out, cap);
 }
 #endif

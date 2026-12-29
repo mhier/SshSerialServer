@@ -1,7 +1,7 @@
 # SPEC-000 — Coding Standard (modern C++, static storage, RAII)
 
 **Implements:** `NFR-000-13` (and supports `NFR-000-08`).
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 **Normative:** yes - the rules below are binding for all project-owned code.
 
 ---

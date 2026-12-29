@@ -299,7 +299,7 @@ menu "ESP32SerialConsole application"
     bool "QEMU test build hooks"
     default n
     help
-        Compiles the stub serial transport and the qemu_uart_feed test command
-        (SPEC-010). The active state is logged loudly at boot.
+        Compiles the stub serial transport and the qemu_uart_feed/qemu_uart_tx
+        test commands (SPEC-010). The active state is logged loudly at boot.
 
 endmenu

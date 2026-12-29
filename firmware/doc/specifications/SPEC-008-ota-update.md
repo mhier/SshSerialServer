@@ -5,7 +5,7 @@
 validation, commit, abort and grace-period health marking.
 **Implements:** `REQ-006-01` ... `REQ-006-06`, `REQ-002-05`, `NFR-000-02`,
 `NFR-000-04`, `NFR-000-06`.
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 
 ---
 

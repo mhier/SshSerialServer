@@ -8,12 +8,13 @@ requirements); status `Implemented` means the design is built and covered by
 the automated tests of `SPEC-012`, `Not Started` means the design is still
 waiting for its implementation session.
 
-**Changed (2026-12-29):** the specifications describe the two concurrent SSH
-session slots (`REQ-003-05`): a single multiplexing SSH task with a
-non-blocking event loop (design decision D1 in `SPEC-002`), the console and
-command slots with the waiting-command FIFO, `console kill`, the new `status`
-fields, and QEMU tests 12/13 plus the concurrent heap loop. Specs marked
-`Changed (2026-12-29)` wait for their implementation session.
+**Concurrent sessions (finalised 2026-12-29):** the specifications describe the
+two concurrent SSH session slots (`REQ-003-05`): a single multiplexing SSH task
+with a non-blocking event loop (design decision D1 in `SPEC-002`), the console
+and command slots with the waiting-command FIFO, `console kill`, the new
+`status` fields, and QEMU tests 12/13 plus the concurrent heap loop. All
+specification documents are `Implemented` and covered by the automated tests
+of `SPEC-012`.
 
 | Spec | Implements | Content |
 |---|---|---|

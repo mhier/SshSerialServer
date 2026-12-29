@@ -167,6 +167,7 @@ _fw_add_qemu_test(qemu-11-history-disabled "test_bridge.py::test_history_disable
 _fw_add_qemu_test(qemu-12-concurrent-sessions "test_concurrent.py::test_concurrent_sessions")
 _fw_add_qemu_test(qemu-12-bridge-survives-sequence "test_concurrent.py::test_bridge_survives_sequence")
 _fw_add_qemu_test(qemu-12-command-waits "test_concurrent.py::test_command_waits_behind_sequence")
+_fw_add_qemu_test(qemu-12-waiting-disconnect "test_concurrent.py::test_waiting_disconnect_releases_entry")
 _fw_add_qemu_test(qemu-12-scp-wait-reboot "test_concurrent.py::test_scp_wait_reboot")
 _fw_add_qemu_test(qemu-12-reboot-ends-bridge "test_concurrent.py::test_reboot_ends_bridge")
 _fw_add_qemu_test(qemu-12-scp-wait-failed "test_concurrent.py::test_scp_wait_after_failed_upload")

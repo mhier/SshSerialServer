@@ -1,11 +1,12 @@
 """QEMU-09 (serial-bridge logic) and QEMU-11 (history replay) - SPEC-012.
 
 The stub transport (CONFIG_APP_QEMU_TEST=y) is fed by the qemu_uart_feed exec
-command (the documented fallback path, REQ-008-06). Note: with the
-single-session model, bytes cannot be injected while a console session runs
-(qemu_uart_feed needs its own exec connection), so "live" delivery during a
-session is verified indirectly: the reader task forwards whatever the stub
-holds at attach time through the history replay.
+command and its UART2 TX is drained by the qemu_uart_tx exec command (the
+documented fallback path, REQ-008-06). Note: with the single-session model,
+bytes cannot be injected while a console session runs (qemu_uart_feed needs
+its own exec connection), so "live" delivery during a session is verified
+indirectly: the reader task forwards whatever the stub holds at attach time
+through the history replay.
 """
 
 import subprocess
@@ -24,6 +25,15 @@ def feed(client_key, port, data: bytes):  # noqa: ANN001, ANN202
         result = ssh_run(client_key, port, f"qemu_uart_feed {hex_data}")
         assert result.returncode == 0, result.stderr
     return None
+
+
+def drain_tx(client_key, port):  # noqa: ANN001, ANN202
+    """Drain the stub transport's UART2 TX bytes (up to 64 per call)."""
+    result = ssh_run(client_key, port, "qemu_uart_tx")
+    assert result.returncode == 0, result.stderr
+    line = result.stdout.rstrip("\r\n")
+    assert line.startswith("tx: "), result.stdout
+    return bytes.fromhex(line[4:])
 
 
 def test_bridge_round_trip(qemu, client_key):  # noqa: ARG001
@@ -149,9 +159,10 @@ def test_history_disabled_blank_start(images, client_key):  # noqa: ARG001
 def test_bridge_input_before_escape(qemu, client_key):  # noqa: ARG001
     """QEMU-09: input bytes before the escape in the same channel chunk are
     handled before the escape ends the bridge (no truncation of the chunk, no
-    local echo). Covers REQ-008-02, REQ-008-04."""
+    local echo, and the prefix reaches UART2). Covers REQ-008-02, REQ-008-04."""
     replay = b"bridge ready for input\r\n"
     feed(client_key, qemu.port, replay)
+    prefix = b"typed before the escape\r\n"
 
     proc = subprocess.Popen(
         ["ssh", *ssh_args(client_key, qemu.port),
@@ -160,7 +171,7 @@ def test_bridge_input_before_escape(qemu, client_key):  # noqa: ARG001
     )
     try:
         qemu.wait_for(r"console session started", timeout=30)
-        proc.stdin.write(b"typed before the escape\r\n\x1d")
+        proc.stdin.write(prefix + b"\x1d")
         proc.stdin.flush()
         out, err = proc.communicate(timeout=30)
     except subprocess.TimeoutExpired:
@@ -172,3 +183,6 @@ def test_bridge_input_before_escape(qemu, client_key):  # noqa: ARG001
     # UART2 and never echoed into the SSH stream.
     assert out == replay, out
     qemu.wait_for(r"bridge closed \(escape\)", timeout=30)
+    # The prefix bytes were written to the stub's UART2 TX before the escape
+    # ended the bridge.
+    assert drain_tx(client_key, qemu.port) == prefix

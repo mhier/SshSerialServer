@@ -137,6 +137,13 @@ TEST_CASE("parser: qemu_uart_feed is test-only", "[REQ-010-06]")
     REQUIRE_FALSE(parse("qemu_uart_feed", true).error.empty());
 }
 
+TEST_CASE("parser: qemu_uart_tx is test-only", "[REQ-010-06]")
+{
+    REQUIRE_FALSE(parse("qemu_uart_tx").verb == cmd_core::Verb::QemuUartTx);
+    REQUIRE(parse("qemu_uart_tx", true).verb == cmd_core::Verb::QemuUartTx);
+    REQUIRE_FALSE(parse("qemu_uart_tx extra", true).error.empty());
+}
+
 TEST_CASE("parser: integer parsing is strict", "[REQ-005-07]")
 {
     REQUIRE(cmd_core::parse_uint("42").value_or(-1) == 42);

@@ -7,7 +7,7 @@ slot), public-key-only authentication against the keyring, channel-request
 routing (shell/exec/scp/subsystem/pty) and leak-free per-session cleanup.
 **Implements:** `REQ-003-01` ... `REQ-003-07`, `REQ-010-05`, `REQ-005-01`,
 `REQ-003-05`, `REQ-004-06`, `REQ-008-04`.
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 
 ---
 
@@ -108,7 +108,11 @@ same-task hooks:
     console slot is occupied, send
     `console session already active; use 'console kill' to terminate it` on
     the stderr-equivalent, close with exit status 1 and log the refusal; the
-    active bridge is untouched;
+    active bridge is untouched; if `bridge_begin()` fails (the history reader
+    is not running, or in degraded mode the UART2 driver install fails), send
+    `console unavailable: the UART history reader is not running` on the
+    stderr-equivalent and close with exit status 1 (the failure is logged on
+    UART0 by `serial_bridge`, `SPEC-010`);
   - command request: if the command slot is free and no reboot is pending,
     claim it and start the request; otherwise put the entry in `Waiting` with
     the request (exec command copied, scp/shell flags stored) and log
@@ -204,7 +208,11 @@ same-task hooks:
 - **Console refusal.** A second console request while the console slot is
   occupied receives the error naming `console kill` on the stderr-equivalent
   and closes with a non-zero exit status; the active bridge session keeps
-  running (`REQ-003-05`, `REQ-008-04`). The refusal is logged on UART0.
+  running (`REQ-003-05`, `REQ-008-04`). The refusal is logged on UART0. A
+  console request when `bridge_begin()` fails (history reader not running, or
+  the degraded-mode UART2 driver install fails in `bridge_attach()`) receives
+  `console unavailable: the UART history reader is not running` on the
+  stderr-equivalent and closes with exit status 1 (`SPEC-010`).
 - **`console kill`.** The command runs in the command slot and calls
   `console_session_kill()`: with an active bridge it sets the kill request and
   the next `bridge_step()` returns `Killed`; the event loop then sends the
@@ -214,10 +222,11 @@ same-task hooks:
   The command slot and the console bridge are in the same task, so the kill
   request is a plain flag without cross-task synchronisation.
 - **Waiting connections.** Handshake, authentication and request capture
-  complete while the connection is in `Waiting`; the entry occupies one of
-  the four connection entries and keeps its socket serviced. Waiting has no
-  idle timeout (a command behind an scp upload or a power sequence may wait
-  for a long time and is never refused, `REQ-003-05`). A waiting client that
+  complete in `Handshake` before the entry enters `Waiting`; the entry then
+  occupies one of the four connection entries and keeps its socket serviced.
+  Waiting has no idle timeout (a command behind an scp upload or a power
+  sequence may wait for a long time and is never refused, `REQ-003-05`). A
+  waiting client that
   closes the channel or whose connection dies releases its entry and is
   logged. A waiting request is admitted in FIFO ticket order when the command
   slot frees, but never while a reboot is pending (`reboot` or a committed scp

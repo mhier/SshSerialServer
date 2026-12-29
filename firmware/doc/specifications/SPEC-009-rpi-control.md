@@ -5,7 +5,7 @@
 as power cycles in a dedicated task stepping a pure state machine, plus
 immediate runtime-only manual BOOT_SEL control.
 **Implements:** `REQ-007-01` ... `REQ-007-08`.
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 
 ---
 

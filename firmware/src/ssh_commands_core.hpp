@@ -27,6 +27,7 @@ enum class Verb : std::uint8_t {
     Exit, /* alias: quit */
     Help, /* alias: ? ; also the empty command */
     QemuUartFeed, /* test-only, parsed when allowed_qemu_commands */
+    QemuUartTx,   /* test-only, parsed when allowed_qemu_commands */
 };
 
 enum class ConsoleSub : std::uint8_t {
@@ -101,8 +102,8 @@ RequestClass classify_request(bool shell_requested, bool pty_requested, bool scp
 /* --- The command table (SPEC-007) -------------------------------------------
  * One static table drives both dispatch and help generation, so help cannot
  * drift from the command set (REQ-005-06). Table order is the help order
- * (REQ-005-02). The test-only qemu_uart_feed hook is deliberately not part
- * of the user-facing help. */
+ * (REQ-005-02). The test-only qemu_uart_feed/qemu_uart_tx hooks are
+ * deliberately not part of the user-facing help. */
 struct CommandDoc {
     Verb verb;
     const char *usage;              /* as shown in the help text */
@@ -116,8 +117,8 @@ extern const std::size_t kCommandTableLen;
 /* Parse one exec command. command is bounded by the channel layer; max_len is
  * CONFIG_APP_SSH_CMD_MAX_LEN - an over-long command is rejected with a clear
  * error (REQ-005-07). allow_qemu_commands enables the test-only
- * qemu_uart_feed verb (compiled only under CONFIG_APP_QEMU_TEST by the
- * caller). */
+ * qemu_uart_feed/qemu_uart_tx verbs (compiled only under
+ * CONFIG_APP_QEMU_TEST by the caller). */
 Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_commands);
 
 } /* namespace cmd_core */

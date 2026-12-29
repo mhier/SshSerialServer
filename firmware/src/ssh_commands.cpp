@@ -376,6 +376,21 @@ int cmd_qemu_uart_feed(util::SshChannel &ch, std::string_view arg)
     out(ch, "fed %u bytes to the stub transport", static_cast<unsigned>(n));
     return 0;
 }
+
+int cmd_qemu_uart_tx(util::SshChannel &ch)
+{
+    static std::uint8_t bytes[64];
+    static char hex[2 * sizeof(bytes) + 1];
+    const std::size_t n = serial_bridge_qemu_tx(bytes, sizeof(bytes));
+    static constexpr char kDigits[] = "0123456789abcdef";
+    for (std::size_t i = 0; i < n; ++i) {
+        hex[2 * i] = kDigits[bytes[i] >> 4];
+        hex[2 * i + 1] = kDigits[bytes[i] & 0x0F];
+    }
+    hex[2 * n] = '\0';
+    out(ch, "tx: %s", hex);
+    return 0;
+}
 #endif /* CONFIG_APP_QEMU_TEST */
 
 } /* anonymous namespace */
@@ -488,9 +503,12 @@ CommandOutcome ssh_commands_start(std::string_view command, util::SshChannel &ch
             (space == std::string_view::npos) ? std::string_view() : command.substr(space + 1);
         return finished(cmd_qemu_uart_feed(ch, arg));
     }
+    case cmd_core::Verb::QemuUartTx:
+        return finished(cmd_qemu_uart_tx(ch));
 #else
     case cmd_core::Verb::QemuUartFeed:
-        /* Unreachable: the parser only produces this verb in test builds. */
+    case cmd_core::Verb::QemuUartTx:
+        /* Unreachable: the parser only produces these verbs in test builds. */
         break;
 #endif
     case cmd_core::Verb::Unknown:

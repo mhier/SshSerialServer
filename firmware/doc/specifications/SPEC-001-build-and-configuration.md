@@ -1,7 +1,7 @@
 # SPEC-001 - Build System, Configuration and Partitioning
 
 **Implements:** `REQ-011-01` ... `REQ-011-10`.
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 **Normative:** yes - the concrete build/configuration contents are fixed here.
 
 ---

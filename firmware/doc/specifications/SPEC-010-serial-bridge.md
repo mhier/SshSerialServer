@@ -5,7 +5,7 @@
 and a forwarding path, plus the `console` bridge loop with replay and
 client-direction escape.
 **Implements:** `REQ-008-01` ... `REQ-008-08`, `REQ-003-05`.
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 
 ---
 
@@ -30,7 +30,8 @@ client-direction escape.
 
 - External: `esp_driver_uart`, FreeRTOS (static task, mutex).
 - Internal: `config` (pins, baud, escape, buffer sizes).
-- Dependents: `ssh_commands` (`console kill`, `status`, `qemu_uart_feed`),
+- Dependents: `ssh_commands` (`console kill`, `status`, `qemu_uart_feed`,
+  `qemu_uart_tx`),
   `ssh_server` (drives `bridge_begin()`/`bridge_step()`/`bridge_end()` in the
   console slot; session teardown releases the bridge).
 - Pure core `src/history_core.hpp` (host-tested): ring/line semantics, no
@@ -44,22 +45,27 @@ client-direction escape.
   (`REQ-002-01`).
 - `bool uart_reader_ready()` - true when the history is disabled (degraded
   mode: the bridge owns RX) or the reader task is running; `console` is
-  refused with a clear error while it is false, so the session task never
+  refused with `console unavailable: the UART history reader is not running`
+  and exit status 1 while it is false (`SPEC-006`), so the session task never
   touches a missing history mutex.
 - `bool bridge_begin(util::SshChannel &ch)` - start a console bridge session
   for the console slot: check the reader (`uart_reader_ready()`), attach to
   the reader's forward path instead of creating an own RX (`REQ-008-08`),
   take the history snapshot into the static snapshot buffer; returns `false`
-  when the reader is unavailable (the console request is refused by
-  `SPEC-006`).
+  when the reader is unavailable (`uart_reader_ready()` is false) or when
+  attaching fails (degraded mode: `uart_driver_install_shared()` fails in
+  `bridge_attach()`); the console request is then refused with
+  `console unavailable: the UART history reader is not running` and exit
+  status 1 by `SPEC-006`.
 - `BridgeEvent bridge_step(util::SshChannel &ch)` - one event-loop step of
   the bridge; no delay and bounded work: drain pending replay bytes into the
   session's output staging buffer (1 kB chunks while `stdout_room()` has
   room), channel input -> escape check -> UART2, forward ring -> output
-  staging (only while `stdout_room()` has room), peer half-close (`is_eof()`,
-  ends the bridge), disconnect check (`is_closed()`/dead connection),
-  kill-request check; returns `Running` or the termination reason (`Escape`,
-  `Eof`, `Disconnect`, `UartError`, `Killed`).
+  staging (only while `stdout_room()` has room), termination check (`is_eof()`,
+  which is true for a peer half-close as well as a gone or dead channel; ends
+  the bridge), kill-request check; returns `Running` or the termination
+  reason (`Escape`, `Eof` from `is_eof()`, `Disconnect` when a channel write
+  fails, `UartError` when the UART write fails, `Killed`).
 - `void bridge_end(BridgeEvent)` - detach from the forward path, release the
   bridge state, log `bridge closed (<reason>)` on UART0 (`REQ-008-04`). The
   caller (`SPEC-006`) sends the session's exit status and frees the console
@@ -167,13 +173,18 @@ slot is unaffected (`REQ-003-05`).
 ## QEMU transport (`REQ-008-06`, `REQ-010-06`)
 
 - A small transport abstraction (read/available/write) sits behind the
-  reader and the bridge; the real implementation wraps the UART2 driver, the
-  stub (`CONFIG_APP_QEMU_TEST=y` only) accepts synthetic bytes.
+  reader and the bridge; the real implementation wraps the UART2 driver. The
+  stub (`CONFIG_APP_QEMU_TEST=y` only) accepts synthetic RX bytes and keeps
+  its TX bytes in a static ring (drop-oldest, no heap allocation) instead of
+  discarding them.
 - Test path 1: IDF `uart_set_loop_back()` if the QEMU UART model supports it
   (proves framing/byte transparency through the UART path).
 - Test path 2 (fallback): the stub transport, fed by the test-only
-  `qemu_uart_feed <hex>` exec command (SPEC-007); the hook is compiled only
-  in test builds and its active state is logged loudly at boot.
+  `qemu_uart_feed <hex>` exec command and drained through the test-only
+  `qemu_uart_tx` exec command (pending TX bytes as `<hex>`, up to 64 bytes
+  per call; SPEC-007). The `qemu_uart_tx` path lets a test assert that channel
+  input actually reached UART2; both hooks are compiled only in test builds
+  and the active state is logged loudly at boot.
 
 ## Reader robustness (`REQ-008-08`)
 
@@ -192,8 +203,9 @@ slot is unaffected (`REQ-003-05`).
   oldest lines, max-line truncation keeps newest bytes, unterminated trailing
   line, snapshot byte-exactness.
 - QEMU-09 (byte-exact round trip over the SSH channel, clean Ctrl-]
-  termination), QEMU-11 (replay before any session exists, overflow -> newest
-  lines only, `CONFIG_APP_RPI_HISTORY_ENABLE=n` -> blank start), QEMU-12
+  termination, input before the escape asserted to reach UART2), QEMU-11
+  (replay before any session exists, overflow -> newest lines only,
+  `CONFIG_APP_RPI_HISTORY_ENABLE=n` -> blank start), QEMU-12
   (bridge byte-exact with parallel commands, survives `restart`/`recovery`,
   ends on `reboot`), QEMU-13 (`console kill` ends the bridge, second console
   refused), concurrent heap loop (`SPEC-012`).

@@ -409,6 +409,48 @@ def test_command_waits_behind_sequence(conc_qemu, client_key):  # noqa: ARG001
             restart.communicate()
 
 
+def test_waiting_disconnect_releases_entry(conc_qemu, client_key):  # noqa: ARG001
+    """QEMU-12: a waiting client that disconnects before admission is released
+    without running its command and its entry is freed. Covers REQ-003-05."""
+    dev = conc_qemu
+    restart = subprocess.Popen(
+        ["ssh", *ssh_args(client_key, dev.port), "console@127.0.0.1", "restart"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    waiting = None
+    try:
+        dev.wait_for(r"pwr press", timeout=30)
+        mark = dev.log_mark()
+
+        waiting = subprocess.Popen(
+            ["ssh", *ssh_args(client_key, dev.port), "console@127.0.0.1",
+             "hostkey regen"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        dev.wait_for_log(mark, r"command queued \(command slot busy\)",
+                         count=1, timeout=30)
+        waiting.kill()
+        waiting.communicate(timeout=10)
+        dev.wait_for_log(mark, r"session closed \(disconnect\)", count=1,
+                         timeout=30)
+
+        out, err = restart.communicate(timeout=30)
+        assert restart.returncode == 0, err
+        assert "restart sequence completed" in out, out
+
+        log = dev.log_since(mark)
+        assert "host key regenerated" not in log, \
+            "the waiting command ran although its client disconnected"
+        status = ssh_run(client_key, dev.port, "status")
+        assert status.returncode == 0, status.stderr
+        assert "sessions: 1" in status.stdout, status.stdout
+    finally:
+        for proc in (restart, waiting):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+
 def test_scp_wait_reboot(qemu, images, client_key):  # noqa: ARG001
     """QEMU-12: a second scp waiting while the first commits ends with the
     reboot; the parallel console bridge session is also ended by the reboot.

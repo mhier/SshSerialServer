@@ -4,7 +4,7 @@
 **Synopsis:** the two verification layers: Catch2 host unit tests for the
 pure cores and pytest QEMU smoke tests for the integrated firmware.
 **Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 
 ---
 
@@ -173,7 +173,8 @@ device keeps serving, `REQ-003-04`).
   heap loops rely on this).
 - `qemu_uart_feed` is an exec command and therefore limited to
   `CONFIG_APP_SSH_CMD_MAX_LEN` bytes, hex-encoded; the bridge tests feed in
-  240-byte chunks.
+  240-byte chunks. `qemu_uart_tx` drains up to 64 pending stub TX bytes per
+  call and replies `tx: <hex>`.
 - Timing: boot timeout >= 5 s, longer only for scp/rollback and concurrent
   cases (`REQ-012-05`); fresh flash image per run unless the test checks
   persistence; no manual steps, no fixed host IP beyond the QEMU user-mode
@@ -191,10 +192,10 @@ device keeps serving, `REQ-003-04`).
 | QEMU-06 | Corrupt image + wrong path | `scp` a truncated/garbage image -> `esp_ota_abort()`, v1 keeps running; `scp` to a path other than `/firmware.bin` -> rejected before any bytes are written | `REQ-006-01/03` |
 | QEMU-07 | Rollback | boot v2r (`CONFIG_APP_MARK_VALID_DISABLE=y`, logged loudly) -> bootloader rolls back to v1 (rollback lines in the boot log) | `REQ-006-04`, `REQ-002-05` |
 | QEMU-08 | eFuse sanity (optional, not pass/fail) | `idf.py qemu efuse-burn ...` / `--efuse-file` - future secure-boot configuration only | out of scope (`REQ-001-04`) |
-| QEMU-09 | Serial-bridge logic | first try `uart_set_loop_back()`; if the QEMU UART does not implement it, the stub transport (`CONFIG_APP_QEMU_TEST=y`) feeds the bridge via `qemu_uart_feed`; assert byte-exact round trip over the SSH channel (including Ctrl-C input), an interactive login (no exec command, PTY) opening the bridge, clean Ctrl-] termination, and input bytes before Ctrl-] in the same chunk ending the bridge cleanly without echo | `REQ-003-04`, `REQ-005-01`, `REQ-008-02/04/06` |
+| QEMU-09 | Serial-bridge logic | first try `uart_set_loop_back()`; if the QEMU UART does not implement it, the stub transport (`CONFIG_APP_QEMU_TEST=y`) feeds the bridge via `qemu_uart_feed`; assert byte-exact round trip over the SSH channel (including Ctrl-C input), an interactive login (no exec command, PTY) opening the bridge, clean Ctrl-] termination, and input bytes before Ctrl-] in the same chunk ending the bridge cleanly without echo and reaching the stub UART2 TX (drained with `qemu_uart_tx`) | `REQ-003-04`, `REQ-005-01`, `REQ-008-02/04/06` |
 | QEMU-10 | Fan mode + setting (`CONFIG_APP_FAN_ENABLE=n` build) | fresh image: `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` -> restart -> `open`/`30`/`nvs`; `fan 900` -> restart -> `closed`/`fan_setpoint_rpm: 900`; `fan off` + restart -> the **stored** mode again; `fan duty 0` rejected; `fan duty 99` clamped to 90 with the applied value reported | `REQ-009-06/07` |
 | QEMU-11 | Serial history replay | stub transport: feed synthetic Pi bytes **before** any session exists -> `console` -> the fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds -> only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build -> `console` starts blank | `REQ-008-07/08` |
-| QEMU-12 | Concurrent sessions | a `console` bridge session (stub transport, as in tests 9/11) stays active while a second SSH connection runs `status`, `fan` and `bootsel`: the commands succeed, `status` reports `sessions: 2` and `console_session: active`, the bridge stream stays byte-exact; the bridge survives a `restart`/`recovery` sequence in the command slot (shortened QEMU timings); a command arriving while the sequence runs waits and then succeeds (FIFO order for two queued commands); a second `scp` waiting while the first commits ends with the reboot, while a first upload that fails or is aborted lets the waiting upload proceed; `reboot` in the command slot ends the bridge session and restarts the device, and a command queued behind a committing upload is not admitted while the reboot is pending; the four-entry table refuses a fifth connection with a log line while active sessions continue, and a stalled handshake or stalled command session leaves the other slot running; `hostkey regen` during an active bridge or an in-progress handshake leaves existing sessions undisturbed and the handshake completes with the old or new key consistently; a queued command starts as soon as the exit status is sent, not after the 2 s closing drain | `REQ-003-02/05`, `REQ-002-06`, `REQ-007-04`, `REQ-005-05`, `REQ-006-04/06` |
+| QEMU-12 | Concurrent sessions | a `console` bridge session (stub transport, as in tests 9/11) stays active while a second SSH connection runs `status`, `fan` and `bootsel`: the commands succeed, `status` reports `sessions: 2` and `console_session: active`, the bridge stream stays byte-exact; the bridge survives a `restart`/`recovery` sequence in the command slot (shortened QEMU timings); a command arriving while the sequence runs waits and then succeeds (FIFO order for two queued commands); a waiting client that disconnects before admission is released without running its command and its entry is freed; a second `scp` waiting while the first commits ends with the reboot, while a first upload that fails or is aborted lets the waiting upload proceed; `reboot` in the command slot ends the bridge session and restarts the device, and a command queued behind a committing upload is not admitted while the reboot is pending; the four-entry table refuses a fifth connection with a log line while active sessions continue, and a stalled handshake or stalled command session leaves the other slot running; `hostkey regen` during an active bridge or an in-progress handshake leaves existing sessions undisturbed and the handshake completes with the old or new key consistently; a queued command starts as soon as the exit status is sent, not after the 2 s closing drain | `REQ-003-02/05`, `REQ-002-06`, `REQ-007-04`, `REQ-005-05`, `REQ-006-04/06` |
 | QEMU-13 | Console slot contention | a second `console` request while a bridge is active is refused actively (non-zero exit status, message naming `console kill`) and the active bridge keeps working; `console kill` ends the active session and frees the slot; a new `console` connects afterwards; `console kill` with no active bridge exits 0 and reports that none was active; `status` reports `console_session` and `sessions` correctly (`none`/1 vs `active`/2) | `REQ-003-05`, `REQ-008-02/04`, `REQ-005-02/05` |
 | Heap loop | Session stability | repeated connect/disconnect, then an aborted scp; every session end logs the free heap after the session released its buffers, and the current run's figures must not drift (a leak, or heap not recovered after the aborted transfer, fails) | `REQ-003-07`, `NFR-000-06` |
 | Concurrent heap loop | Concurrent session stability | a console bridge session stays active while command sessions connect and disconnect repeatedly (including `status`/`fan` and an aborted scp); every session end log is read with log marks, the figures must not drift, and after the bridge ends the free heap is back at the same baseline as before the bridge started | `REQ-003-05`, `REQ-003-07`, `NFR-000-06` |
@@ -211,9 +212,10 @@ Review-gap coverage added: parallel console key lockout (QEMU-04); a waiting
 upload behind a failed or aborted upload, connection-limit refusal,
 stalled-session isolation, host-key regeneration during a parallel handshake
 and active sessions, FIFO admission order, release of the command slot at the
-exit status and blocked admission while a reboot is pending (QEMU-12); input
-before the escape in the same chunk (QEMU-09); and the subsystem-refusal
-assertion in QEMU-03 (see Host unit tests).
+exit status, blocked admission while a reboot is pending and release of a
+waiting client that disconnects before admission (QEMU-12); input before the
+escape in the same chunk asserted to reach UART2 (QEMU-09); and the
+subsystem-refusal assertion in QEMU-03 (see Host unit tests).
 
 Manual BOOT_SEL control (`REQ-007-08`): QEMU-12 exercises the command path
 only (the command succeeds and reports the state); the electrical BOOT_SEL

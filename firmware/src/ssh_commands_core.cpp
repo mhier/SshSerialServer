@@ -163,6 +163,8 @@ Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_com
         c.verb = Verb::Help;
     } else if (allow_qemu_commands && util::iequals(verb_tok, "qemu_uart_feed")) {
         c.verb = Verb::QemuUartFeed;
+    } else if (allow_qemu_commands && util::iequals(verb_tok, "qemu_uart_tx")) {
+        c.verb = Verb::QemuUartTx;
     } else {
         return err("unknown command");
     }
@@ -314,6 +316,12 @@ Command parse(std::string_view command, std::size_t max_len, bool allow_qemu_com
     case Verb::QemuUartFeed: {
         if (n != 2) {
             return err("usage: qemu_uart_feed <hex>");
+        }
+        break;
+    }
+    case Verb::QemuUartTx: {
+        if (n != 1) {
+            return err("usage: qemu_uart_tx");
         }
         break;
     }

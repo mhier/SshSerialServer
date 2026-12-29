@@ -74,4 +74,10 @@ bool console_session_kill();
  * synthetic Pi bytes in place of the UART2 driver. Compiled only in test
  * builds; the qemu_uart_feed exec command drives it (SPEC-007). */
 bool serial_bridge_qemu_feed(const std::uint8_t *data, std::size_t len);
+
+/* QEMU-test-only stub transport TX drain (REQ-008-02, REQ-010-06): copies up
+ * to cap bytes the bridge wrote to UART2 into out and removes them from the
+ * stub; returns the number of bytes copied. Compiled only in test builds; the
+ * qemu_uart_tx exec command drives it (SPEC-007). */
+std::size_t serial_bridge_qemu_tx(std::uint8_t *out, std::size_t cap);
 #endif

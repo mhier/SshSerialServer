@@ -5,7 +5,7 @@
 text; this document is the authoritative command/protocol reference.
 **Implements:** `REQ-005-01` ... `REQ-005-07`, command surfaces of `REQ-004-05`,
 `REQ-009-06`, `REQ-003-02`, `REQ-007-08`, `REQ-003-05`, `REQ-008-04`.
-**Status:** Changed (2026-12-29)
+**Status:** Implemented (finalised 2026-12-29)
 
 ---
 
@@ -106,6 +106,7 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 | `exit` / `quit` | none | no-op, close cleanly with 0 (`REQ-005-01`) | 0 | - |
 | `help` / `?` / empty | none | the help text (`REQ-005-01`, `REQ-005-06`) | 0 | below |
 | `qemu_uart_feed <hex>` | hex bytes | QEMU-test-only stub transport feed (SPEC-010); compiled only under `CONFIG_APP_QEMU_TEST`, active state logged loudly at boot (`REQ-010-06`) | 0 | SPEC-010 |
+| `qemu_uart_tx` | none | QEMU-test-only drain of up to 64 pending stub transport TX bytes as `tx: <hex>` (SPEC-010); compiled only under `CONFIG_APP_QEMU_TEST` | 0 | SPEC-010 |
 
 Coverage proof: every former menu entry has a row above (`REQ-005-03`); no
 command is reachable by any other route (no UART keys, no HTTP, no menu,
