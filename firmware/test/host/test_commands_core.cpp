@@ -235,3 +235,107 @@ TEST_CASE("parser: an RSA-4096 authorized_keys line fits the command cap",
     REQUIRE_FALSE(too_long.error.empty());
     REQUIRE(too_long.exit_status != 0);
 }
+
+TEST_CASE("parser: console kill selects the kill sub-command",
+          "[REQ-005-02][REQ-003-05][REQ-008-04]")
+{
+    REQUIRE(parse("console kill").verb == cmd_core::Verb::Console);
+    REQUIRE(parse("console kill").console_sub == cmd_core::ConsoleSub::Kill);
+    REQUIRE(parse("console kill").error.empty());
+    REQUIRE(parse("console kill").exit_status == 0);
+    REQUIRE(parse("serial kill").console_sub == cmd_core::ConsoleSub::Kill);
+    REQUIRE(parse("  CONSOLE   KILL ").console_sub == cmd_core::ConsoleSub::Kill);
+    /* Bare console/serial remains the bridge request. */
+    REQUIRE(parse("console").console_sub == cmd_core::ConsoleSub::Bridge);
+    REQUIRE(parse("serial").console_sub == cmd_core::ConsoleSub::Bridge);
+}
+
+TEST_CASE("parser: console kill rejects extra arguments with usage",
+          "[REQ-005-02][REQ-003-05]")
+{
+    const auto result = parse("console kill extra");
+    REQUIRE_FALSE(result.error.empty());
+    REQUIRE(result.error == "usage: console kill");
+    REQUIRE(result.exit_status != 0);
+    const auto serial_result = parse("serial kill now");
+    REQUIRE(serial_result.error == "usage: console kill");
+    REQUIRE(serial_result.exit_status != 0);
+}
+
+TEST_CASE("parser: console rejects an unknown sub-command",
+          "[REQ-005-02][REQ-003-05]")
+{
+    const auto result = parse("console resume");
+    REQUIRE_FALSE(result.error.empty());
+    REQUIRE(result.error == "unknown console sub-command");
+    REQUIRE(result.exit_status != 0);
+    const auto serial_result = parse("serial bogus");
+    REQUIRE(serial_result.error == "unknown console sub-command");
+    REQUIRE(serial_result.exit_status != 0);
+}
+
+TEST_CASE("request classification: exec console and serial claim the console slot",
+          "[REQ-003-05][REQ-005-01][REQ-008-02]")
+{
+    using cmd_core::RequestClass;
+    REQUIRE(cmd_core::classify_request(false, false, false, "console") ==
+            RequestClass::Console);
+    REQUIRE(cmd_core::classify_request(false, false, false, "serial") ==
+            RequestClass::Console);
+    REQUIRE(cmd_core::classify_request(false, false, false, "  CoNsOlE  ") ==
+            RequestClass::Console);
+    REQUIRE(cmd_core::classify_request(false, false, false, "\tserial\t") ==
+            RequestClass::Console);
+    /* A shell request with a PTY opens the bridge automatically. */
+    REQUIRE(cmd_core::classify_request(true, true, false, "") ==
+            RequestClass::Console);
+}
+
+TEST_CASE("request classification: commands, shell without PTY and scp use the command slot",
+          "[REQ-003-05][REQ-005-01]")
+{
+    using cmd_core::RequestClass;
+    REQUIRE(cmd_core::classify_request(false, false, false, "status") ==
+            RequestClass::Command);
+    REQUIRE(cmd_core::classify_request(false, true, false, "fan") ==
+            RequestClass::Command);
+    REQUIRE(cmd_core::classify_request(false, false, false, "restart") ==
+            RequestClass::Command);
+    /* shell without PTY prints the help text in the command slot. */
+    REQUIRE(cmd_core::classify_request(true, false, false, "") ==
+            RequestClass::Command);
+    /* scp claims the command slot, including when an exec string is present. */
+    REQUIRE(cmd_core::classify_request(false, false, true, "") ==
+            RequestClass::Command);
+    REQUIRE(cmd_core::classify_request(false, false, true, "scp -t /firmware.bin") ==
+            RequestClass::Command);
+    /* No session request at all closes in the command slot. */
+    REQUIRE(cmd_core::classify_request(false, false, false, "") ==
+            RequestClass::Command);
+}
+
+TEST_CASE("request classification: console kill and rejected console forms use the command slot",
+          "[REQ-003-05][REQ-005-02]")
+{
+    using cmd_core::RequestClass;
+    /* Only the bare bridge verb claims the console slot: console kill must
+     * run in the command slot so it can terminate the active bridge. */
+    REQUIRE(cmd_core::classify_request(false, false, false, "console kill") ==
+            RequestClass::Command);
+    REQUIRE(cmd_core::classify_request(false, false, false, "serial kill") ==
+            RequestClass::Command);
+    REQUIRE(cmd_core::classify_request(false, false, false, "console kill extra") ==
+            RequestClass::Command);
+    REQUIRE(cmd_core::classify_request(false, false, false, "console bogus") ==
+            RequestClass::Command);
+}
+
+TEST_CASE("command table: console kill follows console | serial",
+          "[REQ-005-02][REQ-005-06][REQ-003-05]")
+{
+    REQUIRE(cmd_core::kCommandTableLen >= 2);
+    REQUIRE(std::string_view(cmd_core::kCommandTable[0].usage) == "console | serial");
+    REQUIRE(std::string_view(cmd_core::kCommandTable[1].usage) == "console kill");
+    REQUIRE(std::string_view(cmd_core::kCommandTable[1].description) ==
+            "terminate an active console session (one console session at a time)");
+}

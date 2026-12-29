@@ -182,10 +182,11 @@ def _build_image(name: str, seed_key_line: str, version_override: str = "",
 @pytest.fixture(scope="session")
 def images(client_key: Path, seed_key_line: str) -> dict[str, Path]:
     """All test images: v1 (default), v2 (distinct version), v2r (rollback
-    test), nohist (history disabled). Returns {name: (app_bin, build_dir)}."""
+    test), nohist (history disabled), conc (shortened power-sequence timings
+    for the concurrent-session cases). Returns {name: (app_bin, build_dir)}."""
     if PREBUILT:
         result: dict[str, tuple[Path, Path]] = {}
-        for name in ("v1", "v1norollback", "v2", "v2r", "nohist"):
+        for name in ("v1", "v1norollback", "v2", "v2r", "nohist", "conc"):
             app = BUILD_DIR / name / "esp32serialconsole.bin"
             if not app.exists():
                 pytest.fail(f"prebuilt QEMU image {name} missing; "
@@ -211,6 +212,16 @@ def images(client_key: Path, seed_key_line: str) -> dict[str, Path]:
         "v2": build("v2", version_override="v2-test"),
         "v2r": build("v2r", extra_configs=["CONFIG_APP_MARK_VALID_DISABLE=y"]),
         "nohist": build("nohist", extra_configs=["CONFIG_APP_RPI_HISTORY_ENABLE=n"]),
+        # Shortened power-sequence timings (REQ-007-04, SPEC-012 QEMU-12):
+        # restart/recovery still hold the command slot for seconds, short
+        # enough for the concurrent-session cases.
+        "conc": build("conc", extra_configs=[
+            "CONFIG_APP_PWR_HARD_OFF_HOLD_MS=1000",
+            "CONFIG_APP_PWR_OFF_WAIT_MS=1000",
+            "CONFIG_APP_PWR_HOLD_MS=400",
+            "CONFIG_APP_PWR_SETTLE_MS=500",
+            "CONFIG_APP_BOOT_SEL_HOLD_MS=500",
+        ]),
     }
 
 
