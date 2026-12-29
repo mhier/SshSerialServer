@@ -5,7 +5,7 @@
 OpenCores Ethernet for QEMU) exposing one ready/socket contract to the SSH
 server.
 **Implements:** `REQ-010-01` ... `REQ-010-06`, `NFR-000-09`.
-**Status:** Implemented (finalised 2026-12-12)
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -36,9 +36,11 @@ retry with backoff), never by re-initialising the module.
 - `bool netif_get_ip_str(char *out, size_t cap)` - copy the current IPv4
   string; `false` while no address is held. Non-blocking.
 - `int netif_create_listen_socket(uint16_t port)` - create, bind
-  (INADDR_ANY) and listen on `port` with backlog 1; returns the fd or -1
-  (`errno` set). Backlog 1 makes the single-session limitation visible at the
-  TCP level (`REQ-003-05`).
+  (INADDR_ANY) and listen on `port` with backlog 4; returns the fd or -1
+  (`errno` set). Backlog 4 matches the SSH connection table bound
+  (`SPEC-006`): waiting command connections are accepted by the SSH task
+  promptly instead of sitting in the TCP backlog, and the task's fixed table
+  bounds concurrent, waiting and refused connections (`REQ-003-05`).
 - `LinkInfo netif_get_link()` - `struct LinkInfo { Backend backend; bool
   has_ip; char ip[16]; int8_t rssi_dbm; bool eth_link_up; }`; `rssi_dbm` is
   valid only on wifi (`esp_wifi_sta_get_ap_info()`), `eth_link_up` only on

@@ -1,7 +1,7 @@
 # SPEC-001 - Build System, Configuration and Partitioning
 
 **Implements:** `REQ-011-01` ... `REQ-011-10`.
-**Status:** Implemented (2026-12-13)
+**Status:** Changed (2026-12-29)
 **Normative:** yes - the concrete build/configuration contents are fixed here.
 
 ---
@@ -133,6 +133,10 @@ to it in `components/` (`SPEC-001-03`).
   group-exchange-sha256, AES-GCM/CTR, hmac-sha2-256/512, ssh-ed25519 host key,
   user keys ssh-ed25519, rsa-sha2-256/512 and ecdsa-sha2-*) interoperates
   with OpenSSH 9.6 and newer.
+- `SINGLE_THREADED` stays defined and wolfSSL threading hooks
+  (`WOLFSSL_PTHREADS` and mutex/condition callbacks) are not enabled: the
+  SSH server multiplexes both session slots non-blockingly in one task
+  (`SPEC-002` D1, `SPEC-006`).
 - Any additional wolfSSL copy anywhere in the tree is a defect.
 - The set of accepted user-auth key types (`REQ-004-03`) is bounded by the
   algorithm features enabled here.

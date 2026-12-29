@@ -4,7 +4,7 @@
 **Synopsis:** the two verification layers: Catch2 host unit tests for the
 pure cores and pytest QEMU smoke tests for the integrated firmware.
 **Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
-**Status:** Changed (2026-12-28)
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -30,9 +30,10 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 |---|---|---|
 | `fan_core` | proportional-only response; integral windup clamp (conditional integration); edge-interval to RPM/pulse-frequency conversions (both edges, period = 2 * interval, percent -> LEDC duty); tacho estimator (stable and unquantised at constant speed, jitter and duty-cycle asymmetry averaged, glitch filter, 500 ms timeout, gap restart); soft-start ramp (monotonic 0 -> operating point, exempt minimum, interruption by off/mode change/new setpoint/stall); stall FSM (detect -> duty 0 -> retry wait -> soft-start restart, unbounded; open-loop detect-but-no-action); clamps 5...90 with applied-value reporting; setpoint bounds 100...5000 rejection | `REQ-009-02/03/04/05/08` |
 | `keyring_core` | authorized_keys line parsing for every accepted type (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`); explicit rejection of `sk-*`, `ssh-dss` and malformed lines (bad base64, algorithm-string mismatch, bad inner length); fingerprint format (`SHA256:` + unpadded Base64); duplicate detection; NVS-blob encode/decode round trip | `REQ-004-02/03/04/07` |
-| command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); `parse_uint` overflow rejection (above `INT32_MAX`, including the signed-multiply wrap cases); value-less sub-commands (`fan on`/`fan off`) rejecting extra arguments; `bootsel` forms (bare report, `recovery`/`normal`, unknown sub-command and extra argument rejected); an RSA-4096-length `key add` line within the cap; unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07`, `REQ-007-08` |
+| command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); `parse_uint` overflow rejection (above `INT32_MAX`, including the signed-multiply wrap cases); value-less sub-commands (`fan on`/`fan off`, `console kill`) rejecting extra arguments; `bootsel` forms (bare report, `recovery`/`normal`, unknown sub-command and extra argument rejected); an RSA-4096-length `key add` line within the cap; unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07`, `REQ-007-08` |
 | `history_core` | LF-delimited lines (CR alone does not split); overflow drops oldest complete lines; over-long line keeps newest bytes; unterminated trailing line kept as-is; snapshot byte-exact and unlabelled | `REQ-008-07` |
 | `rpi_seq` | restart/recovery transition order and timing on a fake clock (hard-off hold, off-wait, on-press, settle, BOOT_SEL release); single-sequence guard; sequence start overriding a previously asserted/released manual BOOT_SEL state (restart releases, recovery asserts then releases) | `REQ-007-02/03/04/08` |
+| request classification | console request vs command request: exec `console`/`serial` (case-insensitive, whitespace tolerated), shell with PTY and shell without PTY, other exec commands, scp; subsystem refused before classification | `REQ-003-05`, `REQ-005-01`, `REQ-008-02` |
 
 ## QEMU smoke tests (`firmware/test/qemu/`)
 
@@ -69,8 +70,9 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 - Entry points, all from the build directory: `make test` runs the host tests
   and all QEMU test cases, `make host-tests` and `make qemu-tests` run one
   layer (`SPEC-001-10` step 9). Each QEMU test case is its own CTest test
-  (`qemu-01-boot-smoke` ... `qemu-11-history-disabled`, `qemu-heap-stability`,
-  `qemu-09-shell-console`)
+  (`qemu-01-boot-smoke` ... `qemu-11-history-disabled`,
+  `qemu-12-concurrent-sessions`, `qemu-13-console-slot`,
+  `qemu-heap-stability`, `qemu-heap-concurrent`, `qemu-09-shell-console`)
   with the fixture setup `qemu-images`; a case can be rerun alone with for
   example `ctest -R qemu-07-rollback`, and `ctest -j` runs cases in parallel.
   The setup test builds the shared key, images and base flash image once; the
@@ -132,12 +134,12 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 - Run log: the log file is appended across restarts and pytest runs. A test
   that counts lines marks its position first (`QemuDevice.log_mark` /
   `log_since`), so earlier boots or runs never contaminate the assertion (the
-  heap loop relies on this).
+  heap loops rely on this).
 - `qemu_uart_feed` is an exec command and therefore limited to
   `CONFIG_APP_SSH_CMD_MAX_LEN` bytes, hex-encoded; the bridge tests feed in
   240-byte chunks.
-- Timing: boot timeout >= 5 s, longer only for scp/rollback cases
-  (`REQ-012-05`); fresh flash image per run unless the test checks
+- Timing: boot timeout >= 5 s, longer only for scp/rollback and concurrent
+  cases (`REQ-012-05`); fresh flash image per run unless the test checks
   persistence; no manual steps, no fixed host IP beyond the QEMU user-mode
   network (`REQ-012-05`).
 
@@ -156,13 +158,22 @@ pure cores and pytest QEMU smoke tests for the integrated firmware.
 | QEMU-09 | Serial-bridge logic | first try `uart_set_loop_back()`; if the QEMU UART does not implement it, the stub transport (`CONFIG_APP_QEMU_TEST=y`) feeds the bridge via `qemu_uart_feed`; assert byte-exact round trip over the SSH channel (including Ctrl-C input), an interactive login (no exec command, PTY) opening the bridge, and clean Ctrl-] termination | `REQ-003-04`, `REQ-005-01`, `REQ-008-02/04/06` |
 | QEMU-10 | Fan mode + setting (`CONFIG_APP_FAN_ENABLE=n` build) | fresh image: `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` -> restart -> `open`/`30`/`nvs`; `fan 900` -> restart -> `closed`/`fan_setpoint_rpm: 900`; `fan off` + restart -> the **stored** mode again; `fan duty 0` rejected; `fan duty 99` clamped to 90 with the applied value reported | `REQ-009-06/07` |
 | QEMU-11 | Serial history replay | stub transport: feed synthetic Pi bytes **before** any session exists -> `console` -> the fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds -> only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build -> `console` starts blank | `REQ-008-07/08` |
+| QEMU-12 | Concurrent sessions | a `console` bridge session (stub transport, as in tests 9/11) stays active while a second SSH connection runs `status`, `fan` and `bootsel`: the commands succeed, `status` reports `sessions: 2` and `console_session: active`, the bridge stream stays byte-exact; the bridge survives a `restart`/`recovery` sequence in the command slot (shortened QEMU timings); a command arriving while the sequence runs waits and then succeeds; a second `scp` waiting while the first commits ends with the reboot; `reboot` in the command slot ends the bridge session and restarts the device | `REQ-003-05`, `REQ-007-04`, `REQ-005-05`, `REQ-006-06` |
+| QEMU-13 | Console slot contention | a second `console` request while a bridge is active is refused actively (non-zero exit status, message naming `console kill`) and the active bridge keeps working; `console kill` ends the active session and frees the slot; a new `console` connects afterwards; `console kill` with no active bridge exits 0 and reports that none was active; `status` reports `console_session` and `sessions` correctly (`none`/1 vs `active`/2) | `REQ-003-05`, `REQ-008-02/04`, `REQ-005-02/05` |
 | Heap loop | Session stability | repeated connect/disconnect, then an aborted scp; every session end logs the free heap after the session released its buffers, and the current run's figures must not drift (a leak, or heap not recovered after the aborted transfer, fails) | `REQ-003-07`, `NFR-000-06` |
+| Concurrent heap loop | Concurrent session stability | a console bridge session stays active while command sessions connect and disconnect repeatedly (including `status`/`fan` and an aborted scp); every session end log is read with log marks, the figures must not drift, and after the bridge ends the free heap is back at the same baseline as before the bridge started | `REQ-003-05`, `REQ-003-07`, `NFR-000-06` |
 
-Mandatory pass/fail gate: QEMU-01...07, QEMU-09...11 and the heap loop.
+Mandatory pass/fail gate: QEMU-01...07, QEMU-09...13 and both heap loops.
 QEMU-08 is optional (`REQ-012-02`).
 
-Manual BOOT_SEL control (`REQ-007-08`) has no QEMU case because the GPIO
-matrix is not emulated (`REQ-012-01`); it is verified by the hardware
+The concurrent cases QEMU-12/13 and the concurrent heap loop run two `ssh`
+clients as separate subprocesses against the same device, with their own
+channel streams and log marks so the assertions of the two sessions do not
+contaminate each other.
+
+Manual BOOT_SEL control (`REQ-007-08`): QEMU-12 exercises the command path
+only (the command succeeds and reports the state); the electrical BOOT_SEL
+levels are not emulated (`REQ-012-01`) and are verified by the hardware
 checklist (`REQ-012-03`).
 
 ## Traceability and reporting (`REQ-012-04`)
@@ -171,8 +182,15 @@ checklist (`REQ-012-03`).
   `REQ-012` and updated when tests change.
 - A failing test therefore identifies the affected requirements directly.
 - Hardware-only items (Wi-Fi, RPi GPIO behaviour, fan PWM/tacho, real scp
-  over Wi-Fi, console electrical levels, real-history overflow, flash flow)
-  are the checklist in `REQ-012-03`, recorded in `firmware/README.md`.
+  over Wi-Fi, console electrical levels, real-history overflow, concurrent
+  access on real hardware, flash flow) are the checklist in `REQ-012-03`,
+  recorded in `firmware/README.md`.
+- Hardware checklist item for concurrent access (`REQ-003-05`, `REQ-012-03`):
+  a `console` bridge session plus a parallel `status`/`fan` command keeps the
+  bridge interactive within `NFR-000-07`; `restart`/`recovery` in the command
+  slot restarts the Pi while the bridge session survives; a second `console`
+  is refused with the `console kill` hint and `console kill` ends a forgotten
+  session.
 - Hardware checklist item for manual BOOT_SEL control (`REQ-007-08`,
   `REQ-012-03`): `bootsel recovery` / `bootsel normal` change the BOOT_SEL
   level without a power pulse; bare `bootsel` reports `bootsel: recovery` /

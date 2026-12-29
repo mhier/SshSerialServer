@@ -5,7 +5,7 @@
 runtime life cycle, task model, concurrency model and external protocols.
 **Implements:** `NFR-000-08`, `NFR-000-09` (module structure and portability);
 design reference for all module specs.
-**Status:** Changed (2026-12-28)
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -47,13 +47,41 @@ base64, tokenising, `Result`); every module that needs fingerprints
 
 ## Key design decisions
 
-### D1 - wolfSSH as the SSH server
+### D1 - wolfSSH in one multiplexing SSH task, two fixed session slots
 
 wolfSSH is the only Espressif-managed component providing an SSH *server*
-(libssh2 is client-only; libssh/Dropbear have no IDF packaging). It is
-blocking, so exactly one session is served at a time (`REQ-003-05`); the
-limitation is documented and accepted. Pinned: `wolfssl/wolfssh = 1.6.0`,
-`wolfssl/wolfssl = 5.9.4` (`SPEC-001-03`).
+(libssh2 is client-only; libssh/Dropbear have no IDF packaging). Pinned:
+`wolfssl/wolfssh = 1.6.0`, `wolfssl/wolfssl = 5.9.4` (`SPEC-001-03`). The
+server serves two concurrent sessions in two fixed slots (`REQ-003-05`,
+`SPEC-006`): one exclusive console bridge slot and one command slot.
+
+Both sessions are multiplexed **non-blockingly in the one existing SSH task**
+(2026-12-29 decision). The task's event loop runs `select()` over the listen
+socket and the sockets of a fixed table of at most four connection entries;
+accepted sockets are non-blocking (`O_NONBLOCK`), and each connection is
+driven as a state machine with `wolfSSH_accept()`/`wolfSSH_worker()`
+returning `WS_WANT_READ`/`WS_WANT_WRITE` instead of blocking. This is the
+usage pattern of wolfSSH's own ESP-IDF multi-session example
+(`wolfssh_echoserver`: select loop plus `wolfSSH_worker()` per session).
+
+Rationale for rejecting per-session tasks with wolfSSL threading enabled:
+
+- `components/wolfssl/include/user_settings.h` defines `SINGLE_THREADED`;
+  two tasks calling wolfSSL/wolfSSH concurrently would require enabling the
+  wolfSSL threading hooks (`WOLFSSL_PTHREADS` plus FreeRTOS mutex and
+  condition-variable callbacks) and locking every library entry point. That
+  adds RAM and code to the static budget (`NFR-000-06`) and a class of locking
+  defects for a two-session gain.
+- Every project module called from an SSH session (keyring, hostkey, OTA,
+  rpi_control handles, command reply buffers, serial bridge forward ring) is
+  written for a single caller task; per-session tasks would need a mutex
+  around each of them.
+- One task keeps one 8192 B static stack and one task-watchdog subscription;
+  a second SSH task would add another static stack and TCB.
+
+The price is explicit per-session state: handshake, bridge, SCP receive and
+the RPi sequence wait are stepped from the event loop and never block the
+task (`SPEC-006`, `SPEC-008`, `SPEC-009`, `SPEC-010`).
 
 ### D2 - Exec commands are the only user interface
 
@@ -112,8 +140,11 @@ opens a second reader and never flushes UART2.
 
 `restart`/`recovery` are power cycles (2026-12-12 decision, `REQ-007-02/03`):
 hard power-off, wait, power-on. They run in a dedicated low-priority task
-stepping a pure state machine at 10 ms, so the SSH task stays watchdog-fed
-and disconnect-aware while a sequence runs (`REQ-007-04`). Rationale: a short
+stepping a pure state machine at 10 ms; the command-slot session polls the
+sequence handle on each 10 ms event-loop tick, so the SSH task stays
+watchdog-fed and disconnect-aware while a sequence runs, the command slot
+stays occupied for its duration, and a parallel console bridge session is
+unaffected (`REQ-007-04`, `REQ-003-05`). Rationale: a short
 press only shuts a running Pi down; the power cycle also recovers a hung Pi
 and works from any Pi state. Accepted trade-off: no clean shutdown (SD wear).
 Manual BOOT_SEL control (`bootsel recovery|normal`, `REQ-007-08`) is not a
@@ -125,7 +156,10 @@ override it, and manual changes are refused while a sequence is active.
 
 Per `SPEC-000`: no heap in project code, RAII wrappers for the unavoidable
 C-library allocations, FreeRTOS static-allocation APIs. Task stacks and TCBs
-are static; buffers are `std::array` with compile-time bounds.
+are static; buffers are `std::array` with compile-time bounds. The two SSH
+session slots, their connection entries, per-session state and output staging
+buffers are static, so the concurrency model of D1 adds RAM but no task and
+no heap use.
 
 ### D11 - No mDNS (2026-12-12 decision)
 
@@ -143,8 +177,9 @@ distinct image (`REQ-002-07`, `SPEC-001-08`).
 ### D13 - QEMU-first verification, explicit hardware checklist
 
 Everything emulatable (boot, persistence, SSH, keys, OTA, rollback, bridge
-logic with a stub transport, fan command surface with the task disabled) is
-covered by QEMU tests (`SPEC-012`); everything not emulatable (Wi-Fi, GPIO
+logic with a stub transport, concurrent sessions and console-slot contention,
+fan command surface with the task disabled) is covered by QEMU tests
+(`SPEC-012`); everything not emulatable (Wi-Fi, GPIO
 matrix, fan/tacho GPIO timing, real pin behaviour) is an explicit hardware-checklist item
 (`REQ-012-03`). Pure cores are unit-tested on the host without any target
 (`REQ-009-08`).
@@ -176,24 +211,36 @@ diagnostics per `REQ-002-04` are emitted on UART0 only.
 
 ### Steady state
 
-The SSH server task blocks in its accept loop; all other tasks idle on
-notifications or run at their fixed periods. UART2 RX is drained continuously
-by the reader task (history exists before any session). The device survives
-Wi-Fi outages, client disconnects and aborted transfers without a power cycle
-(`NFR-000-04`).
+The SSH server task blocks in `select()` over its listen socket and the
+sockets of its connection table (1 s timeout while idle, 10 ms while any
+connection is open); all other tasks idle on notifications or run at their
+fixed periods. UART2 RX is drained continuously by the reader task (history
+exists before any session). The device survives Wi-Fi outages, client
+disconnects and aborted transfers without a power cycle (`NFR-000-04`).
 
 ### Session life cycle
 
-accept -> per-session `WOLFSSH_CTX` (host key re-read, so `hostkey regen`
-takes effect from the next handshake) -> auth (public key only, keyring
-match) -> one of: shell (banner+help, close), exec (one command, exit
-status, close), scp (OTA sink, reboot on success), subsystem (refused) ->
-cleanup via RAII, "session closed (reason), free heap: N" log (`REQ-003-07`).
+The connection table holds at most four connections (`kMaxConnections = 4`):
+the two session slots (console, command) and at most two further connections
+in the handshake or waiting for the command slot. Per connection: accept
+(non-blocking, socket in the table) -> handshake + public-key auth with a
+per-connection `WOLFSSH_CTX` (host key re-read, so `hostkey regen` takes
+effect from the next handshake) -> request classification: console request
+(shell with PTY, or exec `console`/`serial`) or command request (every other
+exec command, shell without PTY, scp) -> console: claim the console slot or,
+when occupied, refuse with a `console kill` hint and exit status 1; command:
+claim the command slot or wait in the table in FIFO order until the slot
+frees (never refused); subsystem refused -> run (`SPEC-006`), with commands
+stepped by the event loop -> reply, exit status, channel close -> cleanup via
+RAII, one `session closed (reason), free heap: N` log line per session end
+(`REQ-003-07`). A connection beyond the table bound is accepted and closed
+immediately with a log line. `reboot` and a committed scp update close all
+other connections before `esp_restart()` (`REQ-003-05`, `REQ-006-04`).
 
 ### Termination
 
-There is no graceful shutdown path: `reboot` and the post-update reboot call
-`esp_restart()`; a hang is resolved by the task watchdog, which panics and
+There is no graceful shutdown path: `reboot` and the post-update reboot close
+all other sessions (`SPEC-006`) and call `esp_restart()`; a hang is resolved by the task watchdog, which panics and
 reboots (`CONFIG_ESP_TASK_WDT_PANIC`, `REQ-002-06`). Power loss at any point
 is safe: the keyring uses a write-then-compact protocol, `otadata` switches
 only on commit, and the fan record is a single NVS blob (`REQ-004-04`,
@@ -216,30 +263,40 @@ record and then erases the NVS entry (`REQ-002-06`, `REQ-005-05`).
 | Task | Priority | Stack (static) | Pacing | Watchdog |
 |---|---|---|---|---|
 | `app_main` | IDF main | IDF | boot only, then returns | no |
-| `ssh_server` | 7 | 8192 B | event-driven; accept `select` timeout 1 s | yes |
+| `ssh_server` | 7 | 8192 B | event-driven; `select` over listen + connection sockets, 1 s idle / 10 ms while a session is open | yes |
 | `rpi_control` | 6 | 3072 B | event-driven; 10 ms steps while a sequence runs | yes, while active |
 | `fan` | 5 | 4096 B | 100 ms period | yes |
 | `uart_reader` | 3 | 3072 B | 10 ms poll | yes |
 
 Ordering constraint: `uart_reader` is lower priority than `ssh_server`
 (`REQ-008-08`). Priorities are compile-time constants (not installer
-tunables); WDT timeout 9 s (2026-12-12 decision).
+tunables); WDT timeout 9 s (2026-12-12 decision). The single `ssh_server`
+task serves both session slots; per-session state lives in static connection
+entries, not on the task stack, so the stack size is unchanged.
 
 ## Shared state and concurrency
 
 | State | Producer | Consumer | Protection |
 |---|---|---|---|
-| keyring table | SSH task (key commands) | SSH task (auth) | none needed (single session, single task) |
+| connection table, slot occupancy, per-session state, output staging, reboot-pending flags | SSH task | SSH task | none needed (only the SSH task touches them) |
+| keyring table | SSH task (handshake auth, command-slot key commands) | SSH task | none needed (one SSH task; key commands only run in the command slot) |
+| console bridge state and kill request | SSH task (console slot step, command-slot `console kill`) | SSH task | none needed (same task; console slot exclusive) |
 | fan setting, control state (PI, drive flag) and live state | fan task (control), SSH task (fan commands) | fan task (control), SSH task (status) | small mutex over all three |
 | tacho edge timestamps | tacho poll timer (PCNT, 1 ms) | fan task | lock-free SPSC ring (64 entries) |
 | history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
-| bridge forward ring | uart_reader task | SSH task (bridge loop) | lock-free SPSC, fixed 4096 B |
-| BOOT_SEL runtime state | rpi_control task (sequences), SSH task (`bootsel`) | SSH task (`bootsel`) | atomic bool mirror; manual changes refused while a sequence is active |
-| host key PEM | SSH task (`hostkey regen`) | SSH task (session start) | none needed (same task) |
+| bridge forward ring | uart_reader task | SSH task (console-slot bridge step) | lock-free SPSC, fixed 4096 B |
+| BOOT_SEL runtime state | rpi_control task (sequences), SSH task (`bootsel`, command slot) | SSH task (`bootsel`) | atomic bool mirror; manual changes refused while a sequence is active |
+| host key PEM | SSH task (command-slot `hostkey regen`) | SSH task (context creation at connection start) | none needed (same task; context creation and regen never interleave) |
+| OTA state | SSH task (command-slot scp) | SSH task | none needed (only the command slot runs scp, at most one at a time) |
 
-Only the SSH task touches wolfSSH objects; the bridge runs inside the SSH
-task. No task ever blocks indefinitely: every wait has a timeout
-(`REQ-002-06`).
+Only the SSH task touches wolfSSH objects; wolfSSL stays compiled
+`SINGLE_THREADED` (`SPEC-001-04`). Both session slots, the bridge step and
+all command handlers run inside the one SSH task, one step at a time, so
+module-scope scratch buffers (`s_line`, the help text buffers, the bridge
+replay snapshot, the QEMU feed buffer) remain single-caller safe. No task
+ever blocks indefinitely: every wait has a timeout or is a bounded event-loop
+step (`REQ-002-06`), and a stalled or dead session affects only its own
+connection entry (`REQ-003-05`).
 
 ## External protocols
 
@@ -263,6 +320,9 @@ task. No task ever blocks indefinitely: every wait has a timeout
 | history ring | 4096 B (`CONFIG_APP_RPI_HISTORY_BYTES`) |
 | bridge forward ring | 4096 B (constexpr) |
 | keyring table | 16 entries, worst case ~12 KB (RSA-4096 blobs + comments) |
+| connection table + per-session state | 4 entries: descriptor, 1 KB command copy, 48 B fingerprint, handle, timers, ~6 KB |
+| output staging buffers | 4 x (4096 B stdout + 256 B stderr), ~17 KB |
+| bridge replay snapshot | 4608 B (one console slot, static) |
 | task stacks + TCBs | ~19.5 KB |
 | fan/OTA/control state | ~1 KB (tacho edge ring 512 B) |
 | post-mortem capture | 152 B (RTC no-init memory, outside the DRAM budget) |
@@ -279,7 +339,11 @@ init RAM fits the ESP32 DRAM budget with wolfSSL/wolfSSH and lwIP active
 - Rejected auth attempts log the offered key type and SHA256 fingerprint
   (`REQ-003-03`); key operations log acting and affected fingerprints
   (`REQ-004-06`); every session end logs the reason and free heap
-  (`REQ-003-07`).
+  (`REQ-003-07`) as `session closed (<reason>), free heap: <n>` after that
+  entry's wolfSSH objects and socket were released; concurrent sessions each
+  emit their own line, and after the last of them ends the free heap is back
+  at the baseline (`NFR-000-06`). Every accepted, waiting and refused
+  connection produces a log line on UART0 (`REQ-003-05`).
 - No exceptions, no RTTI; construction failure surfaces through `init()` /
   `std::optional` factories (`SPEC-000`).
 

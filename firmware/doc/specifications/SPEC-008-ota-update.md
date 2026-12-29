@@ -5,7 +5,7 @@
 validation, commit, abort and grace-period health marking.
 **Implements:** `REQ-006-01` ... `REQ-006-06`, `REQ-002-05`, `NFR-000-02`,
 `NFR-000-04`, `NFR-000-06`.
-**Status:** Implemented (finalised 2026-12-12)
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -14,8 +14,10 @@ validation, commit, abort and grace-period health marking.
 Both are static singletons. `OtaUpdate` holds the `esp_ota` state machine
 (IDLE -> WRITING -> ENDED -> COMMITTED or ABORTED); it is entered on the first
 SCP file-open and reset on every close. `OtaScpSink` drives one wolfSSH SCP
-receive session, wired to `OtaUpdate`, inside the session that ran the `scp`
-command; it does not outlive that session.
+receive session, wired to `OtaUpdate`, in the command slot: the SSH event
+loop steps it non-blockingly (`SPEC-006`); it does not outlive that session.
+Only the command slot runs `scp`, at most one at a time; a second `scp`
+request waits in the SSH connection table (`REQ-006-06`, `REQ-003-05`).
 
 ## Dependencies
 
@@ -55,25 +57,38 @@ command; it does not outlive that session.
 
 `header/ota_scp_sink.hpp`:
 
-- `bool ota_scp_run(WOLFSSH &ssh, SshChannel &ch)` - drives the wolfSSH SCP
-  receive session for this connection:
+- `void ota_scp_begin()` - start a new SCP receive session in the command
+  slot (resets the committed flag).
+- `ScpStep ota_scp_step(WOLFSSH &ssh)` - one non-blocking step of the wolfSSH
+  SCP receive session, called by the SSH event loop while the session's
+  socket is readable or on the 10 ms tick; returns `Running`, `Committed` or
+  `Failed` (no internal retry loop, no blocking `wolfSSH_accept()` loop).
+  Each step calls `wolfSSH_accept()` once on the non-blocking session and
+  interprets the want states; the committed flag is checked after every step,
+  so a peer closing right after the transfer cannot abort an already
+  committed update. The SCP receive callbacks do the work:
   - open: the destination must be `/firmware.bin` (or `firmware.bin`); any
     other path is rejected with a clear SCP error **before any bytes are
     written** (`REQ-006-01`), then `ota_begin()`.
   - write: `ota_write()` per receive callback chunk.
   - complete: `ota_end()` -> on success `ota_commit()` -> send
-    "Update successful; rebooting..." and return `true` (`REQ-006-04`); the
-    caller then releases the client through the SSH protocol (exit status,
-    channel close) and the `ssh_server` task restarts the device after the
-    session cleanup - the `reboot` command pattern (`SPEC-007`): without the
-    exit status the scp client waits for the connection to die, and the
-    reboot kills the guest before the TCP close reaches it. The reboot
-    decision is based on the commit having succeeded, not on the SCP return
-    code: after the commit the peer may close the channel, which surfaces as
-    `WS_FATAL_ERROR` and must not abort an already committed update.
+    "Update successful; rebooting..." (SSH extended data, staged in the
+    session's output buffer) and report `Committed` (`REQ-006-04`); the
+    caller then sends the exit status and closes the channel, sets the
+    command-slot entry's `reboot_pending` flag and the SSH event loop
+    restarts the device after the session cleanup - the `reboot` command
+    pattern (`SPEC-007`): without the exit status the scp client waits for the
+    connection to die, and the reboot kills the guest before the TCP close
+    reaches it. The reboot decision is based on the commit having succeeded,
+    not on the SCP return code: after the commit the peer may close the
+    channel, which surfaces as `WS_FATAL_ERROR` and must not abort an already
+    committed update.
   - any error (short file, wrong magic, SHA mismatch, write error, capacity
     exceeded): `ota_abort()`, clear SCP error, **the current firmware keeps
-    running** (`REQ-006-03`, `NFR-000-02`); returns `false`.
+    running** (`REQ-006-03`, `NFR-000-02`); returns `Failed`.
+- A client disconnect or an SCP idle timeout (`kIdleTimeoutMs = 120000`, no
+  progress, `SPEC-006`) ends the scp step; the caller calls `ota_abort()`, the
+  command slot frees and the device stays fully operational (`REQ-006-06`).
 
 ## Internal interface description
 
@@ -82,7 +97,8 @@ none beyond the public interfaces (single caller: `ssh_server`).
 ## Private function description
 
 - `scp_port_hooks()` - the wolfSSH file-I/O hook adapters (open/write/close
-  over `OtaUpdate`). The exact hook surface of wolfSSH 1.6.0 is verified
+  over `OtaUpdate`), invoked from the non-blocking SCP accept step. The exact
+  hook surface of wolfSSH 1.6.0 is verified
   against the pinned version at implementation time; real `scp` is mandatory
   (`REQ-006-01`), so there is no fallback upload path (the stdin
   `update-firmware` command was removed from the requirements, 2026-11-07).
@@ -96,8 +112,16 @@ none beyond the public interfaces (single caller: `ssh_server`).
 - Power loss safety: an interrupted upload leaves `otadata` pointing at the
   old slot, so the device boots the old image (`REQ-006-04`); an aborted
   transfer leaves no half-written slot selected (`NFR-000-04`).
-- At most one update runs at a time, guaranteed by the single-session model
-  (`REQ-006-06`, `REQ-003-05`).
+- At most one update runs at a time because only the command slot runs `scp`
+  and it runs one command at a time (`REQ-006-06`, `REQ-003-05`). A second
+  `scp` request while an upload runs waits in the SSH connection table: if the
+  first commit triggers the reboot, the waiting session ends with the reboot;
+  if the first upload fails or is aborted, the waiting upload proceeds
+  normally. A parallel console bridge session is unaffected until the
+  post-update reboot ends it (`REQ-006-06`, `REQ-003-05`). The OTA state is a
+  single static instance touched only by the SSH task (same task, no lock).
+  A client disconnect mid-transfer (`ota_abort()`) leaves a parallel console
+  bridge session unaffected.
 - The SCP transfer itself provides the client-side progress bar; the device
   adds the low-rate log and the final result (`REQ-006-05`).
 - After a successful update the device reboots into the new slot; the new
@@ -109,6 +133,8 @@ none beyond the public interfaces (single caller: `ssh_server`).
 - QEMU-05 (scp a distinct-version image -> OTA write, `set_boot_partition`,
   reboot into v2 read from UART0), QEMU-06 (truncated/garbage image and a
   wrong destination path -> `ota_abort()`, v1 keeps running), QEMU-07
-  (rollback via the `CONFIG_APP_MARK_VALID_DISABLE=y` image) (`SPEC-012`).
-- The repeated connect/disconnect heap loop also covers aborted transfers
-  (`REQ-003-07`).
+  (rollback via the `CONFIG_APP_MARK_VALID_DISABLE=y` image), QEMU-12 (a
+  committed upload ends a parallel console bridge and a waiting `scp` session
+  with the reboot) (`SPEC-012`).
+- The repeated connect/disconnect heap loop and the concurrent heap loop also
+  cover aborted transfers (`REQ-003-07`, `REQ-003-05`).

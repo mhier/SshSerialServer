@@ -4,7 +4,7 @@
 **Synopsis:** generates, persists and serves the Ed25519 SSH host key from
 LittleFS and computes its OpenSSH-style SHA256 fingerprint.
 **Implements:** `REQ-003-02`, `NFR-000-01`, `NFR-000-11`.
-**Status:** Implemented (finalised 2026-12-12)
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -39,13 +39,20 @@ place at runtime. The instance lives until reset.
   compares directly with `ssh-keygen -lf`.
 - `esp_err_t hostkey_regen()` - generate a new key, persist it (when the
   filesystem is mounted), log a warning about clients' `known_hosts` entries.
-  Takes effect from the next handshake: `ssh_server` re-reads `hostkey_pem()`
-  when it builds each session context; the running session keeps the old key.
+  Takes effect from the next connection: `ssh_server` re-reads `hostkey_pem()`
+  when it builds the connection's context at connection start; a handshake in
+  progress keeps the old key and active sessions are not interrupted
+  (`REQ-003-02`).
 - `bool hostkey_is_persistent()` - `false` for the ephemeral in-RAM key.
 
 User contract: no exceptions; buffers are static; `hostkey_pem()` must not be
-retained across a `hostkey_regen()` call in the same session (the SSH server
-re-reads it per session).
+retained across a `hostkey_regen()` call (the SSH server copies it into the
+connection's context at connection start). `hostkey_regen()` runs in the
+command slot and context creation runs in the same SSH task, so the static
+PEM buffer is never rewritten while it is being read; a handshake running in
+parallel completes with either the old or the new host key, never with a
+partial or inconsistent key, because its context was built before or after
+the regen (`REQ-003-02`, `REQ-003-05`).
 
 ## Internal interface description
 

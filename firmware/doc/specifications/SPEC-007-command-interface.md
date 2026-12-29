@@ -4,8 +4,8 @@
 **Synopsis:** the exec-command parser/dispatcher and the single generated help
 text; this document is the authoritative command/protocol reference.
 **Implements:** `REQ-005-01` ... `REQ-005-07`, command surfaces of `REQ-004-05`,
-`REQ-009-06`, `REQ-003-02`, `REQ-007-08`.
-**Status:** Changed (2026-12-28)
+`REQ-009-06`, `REQ-003-02`, `REQ-007-08`, `REQ-003-05`, `REQ-008-04`.
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -13,11 +13,17 @@ text; this document is the authoritative command/protocol reference.
 
 Both are static: the command table, the parser (pure functions over a static
 command buffer of `CONFIG_APP_SSH_CMD_MAX_LEN` bytes) and the help generator
-hold no runtime state beyond that buffer. The `console` command's bridge is
-the only long-running action and lives in `serial_bridge` (SPEC-010). The
-`bootsel` command adds no command-layer state: the BOOT_SEL level and its
-runtime-only mirror live in `rpi_control` (SPEC-009), so an ESP32 reset
-releases the line (`REQ-007-08`).
+hold no runtime state beyond that buffer. All commands run in the command
+slot inside the single SSH task (`SPEC-006`), one command at a time; the
+module-scope reply and help buffers are therefore single-caller safe. The
+`console` bridge is started and stepped by the SSH event loop in the console
+slot and lives in `serial_bridge` (SPEC-010); `console kill` and `status`
+reach it through `serial_bridge`'s `console_session_kill()` and
+`console_session_active()`. The `bootsel` command adds no command-layer state:
+the BOOT_SEL level and its runtime-only mirror live in `rpi_control`
+(SPEC-009), so an ESP32 reset releases the line (`REQ-007-08`). Per-session
+state (the authenticated key fingerprint, the RPi `SequenceHandle` while a
+command waits) lives in the SSH connection entry, not in this module.
 
 ## Dependencies
 
@@ -34,16 +40,35 @@ releases the line (`REQ-007-08`).
 
 `header/ssh_commands.hpp`:
 
-- `int ssh_commands_dispatch(std::string_view command, SshChannel &ch)` -
-  parse and dispatch one exec command; returns the SSH exit status
-  (`REQ-005-04`).
+- `struct CommandOutcome { int exit_status; bool done; bool reboot_pending; }`
+  - result of one command step.
+- `CommandOutcome ssh_commands_start(std::string_view command, SshChannel
+  &ch, std::string_view session_fingerprint, CommandState &state)` - parse
+  and dispatch one exec command for the executing (command-slot) session;
+  `session_fingerprint` is that session's own key (`REQ-004-06`) and replaces
+  the module-global fingerprint. Immediate commands return `done = true` with
+  the SSH exit status (`REQ-005-04`); `restart`/`recovery` start the RPi
+  sequence, store the `SequenceHandle` in `state` and return `done = false`;
+  `reboot` sets `reboot_pending` (`REQ-003-05`).
+- `CommandOutcome ssh_commands_step(CommandState &state, SshChannel &ch)` -
+  advance a pending command (poll the sequence handle, check channel EOF) and
+  return `done = true` with the reply and exit status when the sequence ends
+  or the client is gone; called by the SSH event loop on its 10 ms tick
+  (`REQ-007-04`).
+- `CommandState` - opaque per-connection state (the stored `SequenceHandle`
+  and which wait is active), placed in the SSH connection entry; no heap.
+- `ssh_commands_reboot_pending()` and `ssh_commands_set_session_fingerprint()`
+  are removed; the flag travels in `CommandOutcome` and the fingerprint in the
+  call.
 
 `header/ssh_help.hpp`:
 
 - `void ssh_help_render(SshChannel &ch, const HelpContext &ctx)` - banner +
-  help text + the exact `scp` line for the current port/user/hostname + the
+  help text (including the `console kill` line and the one-console-session
+  note) + the exact `scp` line for the current port/user/hostname + the
   host-key verification hint (`REQ-005-06`); `HelpContext` carries hostname,
-  version, IP, port, user.
+  version, IP, port, user. Output goes into the session's staging buffer
+  (`SPEC-006`).
 
 ## Command table (the reference)
 
@@ -53,9 +78,10 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 
 | Verb (aliases) | Argument | Effect | Exit status | Spec |
 |---|---|---|---|---|
-| `console` (`serial`) | none | replay history, then bridge UART2 <-> channel until escape/EOF (`REQ-008`); interactive login (`ssh ...` without a command) also runs this bridge automatically with a PTY; the exec command needs `-t` for the same raw terminal (no local password echo, Ctrl-C forwarded) | 0 on clean end | SPEC-010 |
-| `restart` | none | RPi power cycle (`REQ-007-02`) | 0; non-zero on GPIO error | SPEC-009 |
-| `recovery` | none | RPi recovery boot, power-cycle form (`REQ-007-03`) | 0; non-zero on GPIO error | SPEC-009 |
+| `console` (`serial`) | none | claim the exclusive console slot, replay history, then bridge UART2 <-> channel until escape/EOF/disconnect/`console kill` (`REQ-008`); interactive login (`ssh ...` without a command) also runs this bridge automatically with a PTY; the exec command needs `-t` for the same raw terminal (no local password echo, Ctrl-C forwarded); while the console slot is occupied the request is refused with an error naming `console kill` and a non-zero status (`REQ-003-05`) | 0 on clean end; non-zero when refused | SPEC-010 |
+| `console kill` | none | terminate the active console bridge session and free the console slot; reply reports whether a session was terminated (`console session terminated` / `no active console session`); same-task flag, ended by the bridge step (`REQ-003-05`, `REQ-008-04`) | 0 in both cases | SPEC-010 |
+| `restart` | none | RPi power cycle (`REQ-007-02`); holds the command slot for the sequence duration and is stepped by the event loop | 0; non-zero on GPIO error | SPEC-009 |
+| `recovery` | none | RPi recovery boot, power-cycle form (`REQ-007-03`); holds the command slot and is stepped like `restart` | 0; non-zero on GPIO error | SPEC-009 |
 | `bootsel recovery` / `bootsel normal` | mandatory `recovery` or `normal` | assert (drive low) / release (drive high) BOOT_SEL immediately; no `RPI_PWR` action, no reboot; reply `bootsel: <resulting state>`; runtime-only; refused while a power sequence is active; `restart`/`recovery` override the manual state (`REQ-007-08`) | 0; non-zero when unavailable or a sequence is active | SPEC-009 |
 | `bootsel` | none | report the current BOOT_SEL state as `bootsel: recovery` (asserted) or `bootsel: normal` (released) (`REQ-007-08`) | 0; non-zero when `rpi_control` is unavailable | SPEC-009 |
 | `status` | none | `key: value` lines per `REQ-005-05` (no `mdns` field) | 0 | below |
@@ -70,7 +96,7 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 | `key clear yes` | mandatory `yes` | remove all except the session key | 0 / non-zero | SPEC-005 |
 | `hostkey fp` | none | print the host-key SHA256 fingerprint (`REQ-003-02`) | 0 | SPEC-004 |
 | `hostkey regen` | none | rotate the host key, warn about `known_hosts` | 0 | SPEC-004 |
-| `reboot` | none | reply, close the channel with status 0, then the SSH task calls `esp_restart()` once the session is released | 0 | SPEC-002, SPEC-006 |
+| `reboot` | none | reply, close the channel with status 0, then the SSH task ends all other sessions (console bridge, waiting commands) and calls `esp_restart()` once the session is released | 0 | SPEC-002, SPEC-006 |
 | `exit` / `quit` | none | no-op, close cleanly with 0 (`REQ-005-01`) | 0 | - |
 | `help` / `?` / empty | none | the help text (`REQ-005-01`, `REQ-005-06`) | 0 | below |
 | `qemu_uart_feed <hex>` | hex bytes | QEMU-test-only stub transport feed (SPEC-010); compiled only under `CONFIG_APP_QEMU_TEST`, active state logged loudly at boot (`REQ-010-06`) | 0 | SPEC-010 |
@@ -79,12 +105,21 @@ Coverage proof: every former menu entry has a row above (`REQ-005-03`); no
 command is reachable by any other route (no UART keys, no HTTP, no menu,
 `REQ-005-02`).
 
+Request classification (pure helper in `ssh_commands_core`, host-tested): a
+console request is a shell request with a PTY or an exec `console`/`serial`;
+every other exec command, a shell request without a PTY (help text) and an
+scp upload are command requests. The SSH server uses the classification to
+claim the console slot or to queue for the command slot (`SPEC-006`);
+`ssh_commands_start()` is never called for a console request.
+
 ## Parser rules (`REQ-005-02`, `REQ-005-07`)
 
 - Command length bounded by `CONFIG_APP_SSH_CMD_MAX_LEN` (default 1024 B);
   an over-long command is rejected with a clear error, never overflowing.
-- Value-less sub-commands (`fan on`/`fan off`, `key list`) reject extra
-  arguments like every other sub-command.
+- Value-less sub-commands (`fan on`/`fan off`, `key list`, `console kill`)
+  reject extra arguments like every other sub-command.
+- `console kill` takes no argument; an extra argument is rejected with usage
+  on the stderr-equivalent and a non-zero exit status.
 - `bootsel` takes no argument (report) or exactly one sub-command, `recovery`
   or `normal` (case-insensitive like every sub-command); any other
   sub-command or an extra argument is rejected with
@@ -97,11 +132,18 @@ command is reachable by any other route (no UART keys, no HTTP, no menu,
   `ssh host "key add 'ssh-ed25519 AAAA... c'"` form works.
 - A rejected action closes the channel cleanly with non-zero status and does
   not affect later sessions.
-- All handlers are non-blocking with respect to the SSH task except
-  `console` (documented long-running, escape + socket servicing) and
-  `restart`/`recovery`, which wait bounded on the `rpi_control` sequence
-  handle in 10 ms steps, feeding the watchdog and checking channel EOF
-  (`REQ-007-04`).
+- All handlers are non-blocking with respect to the SSH task: a command
+  completes in one event-loop step, except `restart`/`recovery`, which return
+  pending and are stepped in 10 ms ticks while polling the `rpi_control`
+  sequence handle (checking channel EOF; the event loop feeds the watchdog,
+  `REQ-007-04`). A running command occupies only the command slot and never
+  blocks or disturbs a parallel console bridge session (`REQ-003-05`). The
+  bridge is the documented long-running action, stepped by the SSH event loop
+  with escape, `console kill` and a keep-alive that still services the socket
+  (`SPEC-010`).
+- Key commands run only in the command slot and receive the executing
+  session's own key fingerprint per call: a parallel console session's key is
+  not protected (`REQ-004-06`).
 
 ## `status` output (`REQ-005-05`)
 
@@ -112,7 +154,13 @@ Pure `key: value` lines, one per line, no headers (2026-12-12 decision), so
 `hostname`, `rssi` (WiFi) or `eth_link` (QEMU/Ethernet), `fan_mode`,
 `fan_state`, `fan_duty_pct`, `fan_setpoint_rpm` (closed loop only),
 `fan_setting_source`, `fan_rpm`, `fan_tacho_hz`, `keys`, `sessions`,
-`ota_slot`, `ota_state`, `postmortem`.
+`console_session`, `ota_slot`, `ota_state`, `postmortem`.
+
+- `sessions`: number of occupied session slots (0-2). `status` itself runs in
+  the command slot, so it reports 1 (`console_session: none`) or 2
+  (`console_session: active`); waiting connections are not sessions.
+- `console_session`: `active` while the console bridge slot is occupied,
+  otherwise `none`, from `console_session_active()` (`SPEC-010`).
 
 `postmortem: none` when no task-watchdog post-mortem record is stored
 (`REQ-002-06`); otherwise `postmortem: present` followed by the record fields:
@@ -149,22 +197,34 @@ reports `postmortem: none` and the next crash stores fresh data.
 
 Generated from the command table: the banner (hostname, version, IP) and the
 `ssh` invocation form, the hint that `ssh` without a command opens the
-interactive console, every command with a one-line description in table
-order, the exact `scp` command line for the current port/user/hostname with
-the validated/rejected notes, and the hint to verify the host key via
-`hostkey fp` out of band. The literal banner/help wording is fixed by
-`REQ-005-01`/`REQ-005-06`; the generator must reproduce it. In particular
-the single line `bootsel recovery|normal` follows `recovery` and precedes
-`status`; the bare reporting form is the same verb without a sub-command and
-has no separate help line (`REQ-005-01`).
+interactive console (`ssh -t` for the exec form, `REQ-005-06`), every command
+with a one-line description in table order, the exact `scp` command line for
+the current port/user/hostname with the validated/rejected notes, and the
+hint to verify the host key via `hostkey fp` out of band. The literal
+banner/help wording is fixed by `REQ-005-01`/`REQ-005-06`; the generator must
+reproduce it. In particular the line `console kill` follows `console | serial`
+and precedes `restart`, the single line `bootsel recovery|normal` follows
+`recovery` and precedes `status`; the bare reporting form is the same verb
+without a sub-command and has no separate help line (`REQ-005-01`). The help
+text also carries the note that only one console session exists at a time and
+`console kill` ends it (`REQ-005-06`).
+
+User documentation: the implementation must update `firmware/README.md` with
+the command reference including `console kill`, the `status` fields
+`sessions`/`console_session`, the parallel-session behaviour and the
+limitation text of `SPEC-006`.
 
 ## Tests
 
 - Host (`SPEC-012`): tokenising, case-insensitive verbs, whitespace
   tolerance, quote stripping for `key add`, length cap, unknown sub-command,
-  `bootsel` forms (bare report, `recovery`/`normal`, unknown sub-command and
-  extra argument rejected).
+  `console kill` argument rejection, `bootsel` forms (bare report,
+  `recovery`/`normal`, unknown sub-command and extra argument rejected),
+  request classification (console vs command, shell with/without PTY, scp).
 - QEMU-03 (help output, `status`, exit statuses, every former menu action in
   exec form, pty-req accepted with `ssh -tt`), QEMU-04 (key commands), QEMU-10
-  (fan commands). `bootsel` has no QEMU case (GPIO matrix not emulated) and
-  is a hardware-checklist item (`REQ-007-08`, `REQ-012-03`).
+  (fan commands), QEMU-12/13 (parallel commands including `bootsel` command
+  path, `console kill`, `status` session fields). QEMU-12 exercises the
+  `bootsel` command path only (the command succeeds and reports the state);
+  the electrical BOOT_SEL level is a hardware-checklist item (`REQ-007-08`,
+  `REQ-012-03`).

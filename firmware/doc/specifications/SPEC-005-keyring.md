@@ -5,7 +5,7 @@
 OpenSSH-line validation, SHA256 fingerprints and the session-key lockout
 invariant.
 **Implements:** `REQ-004-01` ... `REQ-004-07`, `NFR-000-03`.
-**Status:** Implemented (finalised 2026-12-12)
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -93,9 +93,16 @@ none beyond the public interface (the SSH task is the only caller).
   (`REQ-003-03`).
 - Every operation logs the acting session fingerprint and the affected
   key's fingerprint (`REQ-004-06`).
-- Lockout invariant: `keyring_remove`/`keyring_clear` take the session
-  fingerprint and refuse/skip that key; there is no root-key exception
-  (`REQ-004-06`).
+- Lockout invariant: `keyring_remove`/`keyring_clear` take the executing
+  session's fingerprint and refuse/skip that key; there is no root-key
+  exception (`REQ-004-06`). The fingerprint is the command-slot session's own
+  key, passed per dispatch call (`SPEC-007`); key commands only run in the
+  command slot, so a parallel console session's key is not protected - it may
+  be removed like any other non-own key, and the invariant still holds
+  because the executing session's own key always remains (`REQ-004-06`,
+  `NFR-000-03`). The keyring is touched only by the single SSH task
+  (authentication during handshakes, key commands in the command slot), so
+  no lock is needed.
 
 ## Tests
 

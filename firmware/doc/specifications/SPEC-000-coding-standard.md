@@ -1,7 +1,7 @@
 # SPEC-000 — Coding Standard (modern C++, static storage, RAII)
 
 **Implements:** `NFR-000-13` (and supports `NFR-000-08`).
-**Status:** Implemented (finalised 2026-12-12)
+**Status:** Changed (2026-12-29)
 **Normative:** yes - the rules below are binding for all project-owned code.
 
 ---
@@ -84,4 +84,5 @@ no  malloc|calloc|realloc|free|new |delete|std::string|std::vector
     in src/ and header/  outside the documented RAII wrappers
 ```
 
-Free heap must be stable across repeated sessions (`NFR-000-06`).
+Free heap must be stable across repeated sessions and across concurrent
+console and command sessions (`NFR-000-06`, `REQ-003-05`).

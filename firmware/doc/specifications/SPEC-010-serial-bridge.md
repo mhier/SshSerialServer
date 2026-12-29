@@ -4,8 +4,8 @@
 **Synopsis:** single-owner UART2 RX reader with a line-oriented history ring
 and a forwarding path, plus the `console` bridge loop with replay and
 client-direction escape.
-**Implements:** `REQ-008-01` ... `REQ-008-08`.
-**Status:** Implemented (finalised 2026-12-12)
+**Implements:** `REQ-008-01` ... `REQ-008-08`, `REQ-003-05`.
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -20,15 +20,19 @@ client-direction escape.
 - `HistoryRing`: static RAM of `CONFIG_APP_RPI_HISTORY_BYTES` (default 4096);
   filled from boot, cleared on reboot, never written to NVS or flash
   (`REQ-008-07`). Zero RAM cost when the feature is disabled.
-- `ConsoleBridge`: transient; lives inside one `console` command, executed in
-  the SSH task.
+- `ConsoleBridge`: one static instance, because the console slot is
+  exclusive (`REQ-003-05`); it lives from `bridge_begin()` to `bridge_end()`
+  in the SSH task and is stepped by the SSH event loop (`bridge_step()`), not
+  a blocking loop. The bridge session occupies the console slot; a second
+  console request is refused by `SPEC-006`.
 
 ## Dependencies
 
 - External: `esp_driver_uart`, FreeRTOS (static task, mutex).
 - Internal: `config` (pins, baud, escape, buffer sizes).
-- Dependents: `ssh_commands` (`console`, `qemu_uart_feed`), `ssh_server`
-  (session teardown releases the bridge).
+- Dependents: `ssh_commands` (`console kill`, `status`, `qemu_uart_feed`),
+  `ssh_server` (drives `bridge_begin()`/`bridge_step()`/`bridge_end()` in the
+  console slot; session teardown releases the bridge).
 - Pure core `src/history_core.hpp` (host-tested): ring/line semantics, no
   ESP-IDF types.
 
@@ -42,12 +46,33 @@ client-direction escape.
   mode: the bridge owns RX) or the reader task is running; `console` is
   refused with a clear error while it is false, so the session task never
   touches a missing history mutex.
-- `void bridge_attach()` / `void bridge_detach()` - a `console` session
-  attaches to the reader's forward path instead of creating its own RX
-  (`REQ-008-08`: exactly one component reads UART2 at any time).
-- `void serial_bridge_run(SshChannel &ch, BridgeResult &out)` - replay +
-  bridge loop until escape/EOF/error; returns the reason for the
-  `bridge closed (<reason>)` log (`REQ-008-04`).
+- `bool bridge_begin(util::SshChannel &ch)` - start a console bridge session
+  for the console slot: check the reader (`uart_reader_ready()`), attach to
+  the reader's forward path instead of creating an own RX (`REQ-008-08`),
+  take the history snapshot into the static snapshot buffer; returns `false`
+  when the reader is unavailable (the console request is refused by
+  `SPEC-006`).
+- `BridgeEvent bridge_step(util::SshChannel &ch)` - one event-loop step of
+  the bridge; no delay and bounded work: drain pending replay bytes into the
+  session's output staging buffer (1 kB chunks while it has room), channel
+  input -> escape check -> UART2, forward ring -> output staging (only while
+  it has room), EOF/disconnect check, kill-request check; returns `Running`
+  or the termination reason (`Escape`, `Eof`, `Disconnect`, `UartError`,
+  `Killed`).
+- `void bridge_end(BridgeEvent)` - detach from the forward path, release the
+  bridge state, log `bridge closed (<reason>)` on UART0 (`REQ-008-04`). The
+  caller (`SPEC-006`) sends the session's exit status and frees the console
+  slot.
+- `bool console_session_active()` - true while a bridge session is active
+  (between `bridge_begin()` and `bridge_end()`); feeds `status`
+  `console_session` (`SPEC-007`).
+- `bool console_session_kill()` - called by `console kill` in the command
+  slot: returns whether a console session was active and sets the kill
+  request; the next `bridge_step()` returns `Killed`. Both callers are in the
+  single SSH task, so the kill request is a plain flag (`REQ-003-05`,
+  `REQ-008-04`).
+- `bridge_attach()` / `bridge_detach()` are private now; `serial_bridge_run()`
+  (the blocking loop) is removed.
 
 ## History ring semantics (`REQ-008-07`)
 
@@ -71,26 +96,33 @@ client-direction escape.
 ## Forwarding path
 
 Lock-free single-producer/single-consumer ring, 4096 B static (constexpr):
-producer = `UartReader`, consumer = `ConsoleBridge`. On overflow the oldest
-chunk is dropped and the event logged on UART0 (must not happen at 115200
-sustained: ~120 B per 10 ms poll vs 4096 B capacity, `REQ-008-08`).
+producer = `UartReader`, single consumer = the console-slot `bridge_step()`.
+Bytes are pushed only while a bridge is attached
+(`s_bridge_attached`); exactly one bridge exists at a time (`REQ-003-05`).
+On overflow the oldest chunk is dropped and the event logged on UART0 (must
+not happen at 115200 sustained: ~120 B per 10 ms poll vs 4096 B capacity,
+`REQ-008-08`). A stalled bridge peer that stops draining its channel only
+stops the consumer; the producer's overflow policy applies and the command
+slot is unaffected (`REQ-003-05`).
 
-## Bridge loop (`REQ-008-02`, `REQ-008-03`, `REQ-008-04`)
+## Bridge step (`REQ-008-02`, `REQ-008-03`, `REQ-008-04`)
 
-- Entry: the bridge attaches to the forward path **before** the history
-  snapshot is written, so bytes received during the replay are buffered in
-  the forward ring (never lost) and follow the replay; the snapshot is then
-  written to the channel before live bytes, so the session never starts with
-  a blank screen.
-- Loop (10 ms polling, i.e. one tick at the 100 Hz tick rate; short
-  timeouts, never blocking): channel input -> scan for the escape -> write
-  to UART2; forward ring -> channel send; channel EOF check; watchdog feed.
-  The pacing delay must block for at least one tick: a sub-tick value such
-  as 5 ms rounds to 0 ticks, `vTaskDelay(0)` only yields to the same
-  priority, and the loop starves the idle task and the UART reader (the
-  task watchdog would then panic). One-way latency <= 50 ms (`NFR-000-07`);
-  no byte drops at 115200 sustained (driver ring + immediate drain,
-  `REQ-008-01/08`).
+- Entry (`bridge_begin()`): the bridge attaches to the forward path
+  **before** the history snapshot is taken, so bytes received during the
+  replay are buffered in the forward ring (never lost) and follow the replay;
+  the snapshot goes into the one static snapshot buffer (console slot
+  exclusive) and is written to the channel staging buffer in 1 kB chunks
+  before live bytes, so the session never starts with a blank screen.
+- Step (`bridge_step()`, called by the SSH event loop): the event loop's
+  `select()` timeout is 10 ms while any session is active (`SPEC-006`), which
+  provides the same 10 ms pacing the blocking loop had; the step itself never
+  delays and does bounded work: drain pending replay bytes into the session's
+  output staging buffer while it has room, channel input -> scan for the
+  escape -> write to UART2, forward ring -> output staging while it has room,
+  channel EOF check, kill-request check. The SSH task feeds the watchdog every
+  loop iteration. One-way latency <= 50 ms (`NFR-000-07`) also while a command
+  session runs in parallel; no byte drops at 115200 sustained (driver ring +
+  immediate drain, `REQ-008-01/08`).
 - Escape: `CONFIG_APP_BRIDGE_ESCAPE` (default Ctrl-], 0x1D) is detected
   **only on channel -> UART2 input bytes** (2026-12-12 decision): replayed
   and live Pi output is never scanned, so a 0x1D inside the history simply
@@ -98,11 +130,20 @@ sustained: ~120 B per 10 ms poll vs 4096 B capacity, `REQ-008-08`).
   the session exits like any finished exec command. Every other input byte,
   including Ctrl-C (0x03), is forwarded unchanged to UART2; `ssh -t` keeps the
   client terminal raw so these bytes arrive instead of acting locally.
-- Other terminations: channel close/EOF, SSH disconnect, UART error,
-  watchdog condition (`REQ-008-04`).
-- Exit: log `bridge closed (<reason>)` on UART0 (never UART2); the bridge
-  never flushes UART2 - the continuous reader keeps draining it; the bridge
-  lock is released; UART2 TX returns to idle-high (`REQ-008-05`).
+- Operator termination: `console kill` from a parallel command session sets
+  the kill request (`console_session_kill()`); the next `bridge_step()`
+  returns `Killed` and ends the bridge like the escape does, freeing the
+  console slot (`REQ-003-05`, `REQ-005-02`, `REQ-008-04`).
+- Other terminations: channel close/EOF, SSH disconnect, UART error (`REQ-008-04`).
+- Exit (`bridge_end()`): log `bridge closed (<reason>)` on UART0 (never
+  UART2) with `escape`, `eof`, `disconnect`, `uart error` or `killed`; the
+  bridge never flushes UART2 - the continuous reader keeps draining it; the
+  bridge is detached; UART2 TX returns to idle-high (`REQ-008-05`).
+- Parallel command sessions: a command slot session runs between bridge steps
+  in the same SSH task; its output goes only to its own channel staging
+  buffer, it never writes UART2, and it does not touch the bridge state,
+  snapshot, forward ring or history (`REQ-008-04`, `REQ-008-05`). The bridged
+  byte stream stays byte-exact.
 - Raw transparency: no CR/LF translation, no echo, no line editing, no
   banner injected into the bridged stream (`REQ-008-02`).
 - UART2 parameters: IO16 (RPI_TX -> ESP RXD2) / IO17 (ESP TXD2 -> RPI_RX),
@@ -130,6 +171,9 @@ sustained: ~120 B per 10 ms poll vs 4096 B capacity, `REQ-008-08`).
 - Polls every `CONFIG_APP_RPI_HISTORY_POLL_MS` (default 10 ms), drains the
   driver until empty each poll, never blocks, never writes to UART2, never
   logs to UART2, yields between polls; lower priority than the SSH task.
+  The reader never depends on which sessions exist: history and forward ring
+  run continuously from boot, and attaching/detaching a bridge only toggles
+  the forward push.
 - A UART error or a detected driver-ring overrun is logged on UART0 and the
   reader recovers without terminating.
 
@@ -140,6 +184,9 @@ sustained: ~120 B per 10 ms poll vs 4096 B capacity, `REQ-008-08`).
   line, snapshot byte-exactness.
 - QEMU-09 (byte-exact round trip over the SSH channel, clean Ctrl-]
   termination), QEMU-11 (replay before any session exists, overflow -> newest
-  lines only, `CONFIG_APP_RPI_HISTORY_ENABLE=n` -> blank start) (`SPEC-012`).
+  lines only, `CONFIG_APP_RPI_HISTORY_ENABLE=n` -> blank start), QEMU-12
+  (bridge byte-exact with parallel commands, survives `restart`/`recovery`,
+  ends on `reboot`), QEMU-13 (`console kill` ends the bridge, second console
+  refused), concurrent heap loop (`SPEC-012`).
 - Real Pi console timing/baud/electrical levels and idle history on real
   hardware: hardware checklist (`REQ-008-06`, `REQ-012-03`).

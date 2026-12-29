@@ -5,7 +5,7 @@
 as power cycles in a dedicated task stepping a pure state machine, plus
 immediate runtime-only manual BOOT_SEL control.
 **Implements:** `REQ-007-01` ... `REQ-007-08`.
-**Status:** Changed (2026-12-28)
+**Status:** Changed (2026-12-29)
 
 ---
 
@@ -38,7 +38,9 @@ reset releases the line (`REQ-007-01`, `REQ-007-08`).
   of notifying a missing task.
 - `std::optional<SequenceHandle> rpi_restart()` - request the restart
   sequence; empty if one is already running (only one sequence at a time;
-  the exec-only model means there is no concurrent command to refuse).
+  a sequence can continue in the background after its client disconnected, so
+  a later command can still find it active). The command runs in the command
+  slot and holds it for the sequence duration (`REQ-003-05`).
 - `std::optional<SequenceHandle> rpi_recovery()` - request the recovery
   sequence.
 - `esp_err_t rpi_boot_sel_set(bool asserted)` - apply the manual BOOT_SEL
@@ -54,9 +56,12 @@ reset releases the line (`REQ-007-01`, `REQ-007-08`).
   the line.
 - `SequenceHandle`: `bool done()`, `bool timed_out()` - atomic mirrors of the
   sequence state (written by the RPi task, read by the SSH task without a
-  barrier); the SSH task polls the handle in a 10 ms loop while feeding the
-  watchdog and checking the channel EOF (`REQ-007-04`); the command's reply
-  is sent only after the sequence completes.
+  barrier). The command-slot connection entry stores the handle in its
+  `CommandState`; the SSH event loop's 10 ms tick calls
+  `ssh_commands_step()`, which polls the handle (and checks the channel EOF)
+  without blocking the task (`REQ-007-04`, `SPEC-006`, `SPEC-007`). The
+  command's reply is sent only after the sequence completes; the event loop
+  feeds the watchdog.
 
 User contract: no exceptions; handles are value types into a static slot.
 `rpi_boot_sel_set` is synchronous and bounded (one GPIO write and at most
@@ -104,7 +109,9 @@ on/off`) on UART0 (`REQ-007-04`).
 - `restart` and `recovery` override the manual state: `restart` starts by
   driving BOOT_SEL released; `recovery` asserts it at start, holds it across
   the power-on event and releases it at the end; a sequence timeout forces
-  both lines to their safe states (BOOT_SEL released).
+  both lines to their safe states (BOOT_SEL released). `bootsel` runs in the
+  command slot and is therefore serialised with a running power sequence
+  (`REQ-003-05`, `REQ-007-08`).
 - A manual change is refused (`ESP_ERR_INVALID_STATE`) while a power sequence
   is active. `restart`/`recovery` can continue in the background after the
   requesting client disconnects (`REQ-007-04`), and the sequence owns
@@ -113,8 +120,8 @@ on/off`) on UART0 (`REQ-007-04`).
 - Every actual transition of the line is logged with a timestamp (`boot_sel
   on/off`) on UART0, like the sequences (`REQ-007-04`); an idempotent request
   that asks for the current level performs no transition and logs nothing.
-- Manual control writes the GPIO from the calling (SSH) task: one
-  non-blocking write with no sequence wait and no watchdog subscription.
+- Manual control writes the GPIO from the calling (SSH) task (command slot):
+  one non-blocking write with no sequence wait and no watchdog subscription.
 
 ## Internal interface description
 
@@ -135,6 +142,13 @@ on/off`) on UART0 (`REQ-007-04`).
 
 ## Implementation
 
+- Sequences run in the command slot: a `restart`/`recovery` holds the slot
+  for its duration (seconds); a command arriving meanwhile waits in the SSH
+  connection table (`REQ-003-05`, `REQ-007-04`). A parallel console bridge
+  session (`SPEC-010`) is unaffected and not interrupted from the ESP32 side:
+  the bridged Pi output simply stops and resumes with the power cycle; the
+  sequence task and the bridge step run in different tasks/slots without
+  touching each other's state.
 - Rationale for the power-cycle form (2026-12-12 decision): a short press on
   a running Pi only initiates a clean OS-level shutdown and cannot reach the
   recovery boot; the power cycle also recovers a hung Pi and works from any
@@ -165,9 +179,13 @@ on/off`) on UART0 (`REQ-007-04`).
   start overrides a previously asserted/released manual BOOT_SEL state
   (`restart` releases, `recovery` asserts and then releases)
   (`REQ-007-02/03/04/08`).
-- QEMU: none (no GPIO matrix).
+- QEMU: the GPIO matrix is not emulated; QEMU-12 exercises the command path
+  (`bootsel` succeeds and reports the state) and the sequence waiting and
+  parallel-bridge behaviour with shortened QEMU timings (`REQ-003-05`,
+  `SPEC-012`). The electrical line levels remain hardware-checklist items.
 - Hardware checklist: pulse lengths, actual Pi reaction (restart, recovery
-  bootloader entry), idle levels, and manual BOOT_SEL control
+  bootloader entry), idle levels, manual BOOT_SEL control
   (`bootsel recovery`/`normal` levels and no power pulse, graceful Pi reboot
-  into recovery/normal, release after an ESP32 reset) (`REQ-007-07/08`,
-  `REQ-012-03`).
+  into recovery/normal, release after an ESP32 reset) and `restart`/`recovery`
+  while a console bridge session stays alive (`REQ-007-07/08`,
+  `REQ-003-05`, `REQ-012-03`).
