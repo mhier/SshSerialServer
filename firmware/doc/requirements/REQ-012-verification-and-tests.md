@@ -1,8 +1,11 @@
 # REQ-012 — Verification: QEMU Smoke Tests and Hardware Checklist
 
 **Category:** Verification / test
-**Status:** Changed (2026-12-28)
+**Status:** Changed (2026-12-29)
 
+> **Changed (2026-12-29):** added QEMU tests 12 and 13 and hardware checklist
+> items for concurrent sessions and `console kill` (`REQ-003-05`).
+>
 > **Changed (2026-12-28):** added manual BOOT_SEL control to the hardware
 > checklist (`REQ-007-08`).
 
@@ -39,12 +42,16 @@
 | 9 | Serial-bridge logic | first try IDF `uart_set_loop_back()`; if the QEMU UART does not implement it, a `CONFIG_APP_QEMU_TEST=y` stub transport feeds the bridge; assert byte-exact round trip over the SSH channel, interactive login (no exec command, automatic PTY) opening the bridge, and clean `Ctrl-]` termination | REQ-005-01, REQ-008-02/04/06 |
 | 10 | Fan mode + setting (default + persistence) | on a fresh flash image `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` stores open/30 → restart reports `open`/`30` with source `nvs`; `fan 900` stores closed/900 → restart reports `fan_mode: closed`, `fan_setpoint_rpm: 900`; `fan off` then restart reports the **stored** mode again (off is not persisted); `fan duty 0` and `fan duty 99` are rejected/clamped with the applied value reported | REQ-009-03/06 |
 | 11 | Serial history replay | with the stub transport (`CONFIG_APP_QEMU_TEST=y`) feed synthetic Pi bytes **before** any session exists → connect `console` → the previously fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds → only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build → `console` starts blank | REQ-008-07/08 |
+| 12 | Concurrent sessions | a `console` bridge session (stub transport, as in tests 9/11) stays active while a second SSH connection runs `status`, `fan` and `bootsel`: the commands succeed, the bridge stream stays byte-exact, and the bridge survives a `restart`/`recovery` sequence in the command slot (shortened QEMU timings); a command arriving while the sequence runs waits and then succeeds; `reboot` in the command slot ends the bridge session and restarts the device | REQ-003-05, REQ-007-04, REQ-005-07 |
+| 13 | Console slot contention | a second `console` request while a bridge is active is refused actively (non-zero exit status, message naming `console kill`) and the active bridge keeps working; `console kill` ends the active session and frees the slot; a new `console` connects afterwards; `console kill` with no active bridge succeeds and reports that none was active; `status` reports `console_session` and `sessions` correctly | REQ-003-05, REQ-008-02/04, REQ-005-02/05 |
 
-Test 8 is optional and is **not** part of the pass/fail gate; tests 1–7 and 9–11
+Test 8 is optional and is **not** part of the pass/fail gate; tests 1-7 and 9-13
 are mandatory.
 
 Plus: a repeated connect/disconnect loop asserting stable free heap and no
-session leak (`REQ-003-07`).
+session leak (`REQ-003-07`), and a concurrent loop holding a bridge session
+active while command sessions connect and disconnect (free heap returns to the
+same baseline after the bridge ends).
 
 ## REQ-012-03 — Hardware-only checklist (Must)
 
@@ -72,6 +79,11 @@ README/issue tracker:
   (e.g. a reboot) is still visible in the first seconds of a later `console`
   session; sustained Pi output while idle does not overflow the driver ring
   (`REQ-008-07/08`).
+- Concurrent access on real hardware: a `console` bridge session to the Pi plus
+  a parallel `status`/`fan` command keeps the bridge interactive within
+  `NFR-000-07`; `restart`/`recovery` in the command slot restarts the Pi while
+  the bridge session survives; a second `console` is refused with the
+  `console kill` hint and `console kill` ends a forgotten session.
 - Flash flow over the `PROG` header with a 3.3 V adapter (`EN←RTS`, `IO0←DTR`),
   `make flash` and `make monitor`.
 

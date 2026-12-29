@@ -1,7 +1,11 @@
 # REQ-008 — Raspberry Pi Serial Console Bridge
 
 **Category:** Data path / UART bridge
-**Status:** Draft
+**Status:** Changed (2026-12-29)
+
+> **Changed (2026-12-29):** the bridge occupies the exclusive console slot;
+> command sessions run in parallel (`REQ-003-05`); `console kill` ends a bridge
+> session (`REQ-005-02`).
 
 ---
 
@@ -39,6 +43,10 @@
   makes keystrokes work for the Pi's login prompt). Every byte except the
   escape is forwarded unchanged, including Ctrl-C (0x03) and Ctrl-D (0x04).
 - Direction 2: bytes from UART2 are sent on the channel.
+- One bridge session exists at a time: the bridge occupies the console slot
+  (`REQ-003-05`). A second console request is refused actively with an error
+  naming `console kill`; `console kill` terminates the active bridge session
+  (`REQ-005-02`).
 
 ## REQ-008-03 — Non-blocking event loop (Must)
 
@@ -56,14 +64,19 @@
 - `Ctrl-]` (0x1D, Kconfig `CONFIG_APP_BRIDGE_ESCAPE`, default `ctrl-]`)
   terminates the bridge and returns to the (now idle) session, which then exits
   like any finished exec command.
+- Operator termination via `console kill` from a parallel command session
+  (`REQ-005-02`, `REQ-003-05`) terminates the bridge like the escape does and
+  frees the console slot.
 - Channel close/EOF, SSH disconnect, UART error or a watchdog condition also
   terminate the bridge cleanly.
-- On exit: the bridge never flushes UART2 — the continuous RX reader (which
+- On exit: the bridge never flushes UART2 - the continuous RX reader (which
   owns the RX path) is the only thing that drains it; the bridge lock is
-  released and the ESP32 logs "bridge closed (reason)" — never on UART2.
+  released and the ESP32 logs "bridge closed (reason)" - never on UART2.
 - While the bridge is active, other exec commands on the same session are not
-  dispatched (documented); other SSH sessions cannot exist
-  (`REQ-003-05`).
+  dispatched (documented). Other SSH sessions run in the command slot
+  (`REQ-003-05`) in parallel to the bridge and must not disturb the bridged
+  byte stream: their output goes to their own channel only, and no ESP32 log
+  text is written to UART2 (`REQ-008-05`).
 
 ## REQ-008-05 — RPi console stays clean (Must)
 
@@ -133,8 +146,9 @@ prompt and the tail of the previous session are already gone by then.
 
 - **Single owner:** one always-running reader, started at boot (`REQ-002-01`),
   owns UART2 RX. It appends every received byte to the history ring
-  (`REQ-008-07`) and, while a bridge session is active, additionally forwards the
-  bytes to the SSH channel. **Exactly one component reads UART2 at any time** —
+  (`REQ-008-07`) and, while the bridge session is active (at most one,
+  `REQ-003-05`), additionally forwards the bytes to the SSH channel.
+  **Exactly one component reads UART2 at any time** —
   the bridge attaches to this reader instead of creating its own.
 - **Non-blocking:** the reader polls (default `CONFIG_APP_RPI_HISTORY_POLL_MS`,
   10 ms) with short reads, never blocks, never writes to UART2, never logs to

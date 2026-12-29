@@ -1,7 +1,10 @@
 # REQ-006 — Firmware Update (scp → OTA, Validation, Rollback)
 
 **Category:** Update mechanism
-**Status:** Draft
+**Status:** Changed (2026-12-29)
+
+> **Changed (2026-12-29):** update state and reboot consequences restated for
+> the two-slot model (`REQ-003-05`).
 
 ---
 
@@ -57,7 +60,9 @@ side, `scp -t …` exec request). The payload is streamed to the OTA layer
 ## REQ-006-04 — Reboot and rollback (Must)
 
 - After a successful update the device reboots into the new slot; the reboot is
-  announced to the client before the channel closes.
+  announced to the client before the channel closes. The post-update reboot
+  ends every active session, including a parallel console bridge session
+  (`REQ-003-05`).
 - `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`; the new image marks itself valid
   only when healthy (`REQ-002-05`), otherwise the bootloader rolls back to the
   previous image which continues to serve.
@@ -79,11 +84,17 @@ boot log) and test 6 (corrupt image → abort, old image keeps running).
 
 ## REQ-006-06 — Update state (Must)
 
-- At most one update may be in progress at a time. The session is dedicated to
-  the transfer while it runs; the exec-only/single-session model means a second
-  update cannot start meanwhile (`REQ-003-05`).
+- At most one update may be in progress at a time: the upload runs in the
+  command slot (`REQ-003-05`), and a second `scp` request arriving meanwhile
+  waits for the slot.
+- If the first upload commits, the device reboots (`REQ-006-04`) and the
+  waiting session ends with the reboot; if the first upload fails or is
+  aborted, the waiting upload proceeds normally.
+- A console bridge session (`REQ-008`) may run in parallel to an upload and is
+  unaffected until the post-update reboot ends it (`REQ-003-05`).
 - If the client disconnects mid-transfer, the OTA handle is aborted and released
-  (`esp_ota_abort()`), and the device remains fully operational.
+  (`esp_ota_abort()`), the device remains fully operational and a parallel
+  console bridge session is unaffected.
 
 ## REQ-006-07 — Update tooling requirements (Must)
 

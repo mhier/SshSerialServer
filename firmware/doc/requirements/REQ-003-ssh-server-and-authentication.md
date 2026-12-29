@@ -1,7 +1,12 @@
 # REQ-003 — SSH Server and Authentication
 
 **Category:** Remote access / SSH server
-**Status:** Draft
+**Status:** Changed (2026-12-29)
+
+> **Changed (2026-12-29):** replaced the single-session limitation with two
+> concurrent session slots (one console bridge slot, one command slot), added
+> `console kill`, and clarified per-session key identity and host-key
+> concurrency.
 
 ---
 
@@ -27,6 +32,9 @@ SSH *server* (libssh2 is client-only, libssh/Dropbear have no IDF packaging).
 - `hostkey fp` prints the SHA-256 fingerprint; `hostkey regen` generates a new
   key, persists it, logs a warning about clients' `known_hosts` entries, and
   applies it to the next handshake.
+- A handshake running in the other session slot (`REQ-003-05`) while `hostkey
+  regen` runs completes with either the old or the new host key, never with a
+  partial or inconsistent key; active sessions are not interrupted.
 
 **Verification:** QEMU tests 1, 2 (persistence), and the `hostkey regen`
 round trip.
@@ -61,12 +69,46 @@ The server supports, on the session channel:
 Request-want-reply semantics are honoured: an unknown/unsupported request is
 answered with failure, never left hanging.
 
-## REQ-003-05 — One session at a time (Must, documented limitation)
+A bridge session (`console`/`serial`, or a shell request with a PTY) occupies
+the console slot; every other request occupies the command slot (`REQ-003-05`).
 
-wolfSSH is blocking, so exactly one SSH session is served at a time; a second
-connection is accepted at TCP level only after the first session ends. The
-limitation is documented in `firmware/README.md` and must produce a log line
-when a connection is queued/refused.
+## REQ-003-05 - Two concurrent session slots: one console, one command (Must)
+
+Two SSH sessions are served concurrently in two fixed slots:
+
+| Slot | Session | Occupied from | Until |
+|---|---|---|---|
+| console | the Raspberry Pi console bridge (`console`/`serial`, or a shell request with a PTY, `REQ-008-02`) | bridge start | bridge end (escape, channel close, disconnect, `console kill`, `REQ-008-04`) |
+| command | every other session: `exec` command, shell request without a PTY (help text), `scp` (`REQ-003-04`) | request accepted | command finished and exit status sent |
+
+- The slots are independent: a running bridge session never prevents a command
+  session from running, and a running command never blocks, interrupts or ends
+  the bridge session - except `reboot` and a committed `scp` update, which
+  restart the device and therefore end all sessions (`REQ-006`, `REQ-007`).
+- The command slot executes one command at a time. A command request that
+  arrives while the command slot is busy waits until the slot is free and then
+  runs normally; it is never refused. The wait lasts as long as the running
+  command: normally milliseconds, seconds for the RPi power sequences
+  (`restart`, `recovery`, `REQ-007`) and until the end of a firmware upload
+  (`scp`, `REQ-006`), whose reboot then ends the waiting session.
+- The console slot is exclusive: a second bridge request while the console slot
+  is occupied is refused actively - an explicit error naming the reason and the
+  `console kill` command is sent on the stderr-equivalent channel and the
+  session closes with a non-zero exit status; the active bridge session is
+  unaffected. `console kill` (`REQ-005-02`) terminates the active bridge
+  session and frees the slot.
+- Both sessions authenticate independently under the same rules
+  (`REQ-003-03`), and each session carries its own authenticated key identity
+  (`REQ-004-06`).
+- Connections waiting for a slot are bounded; a connection beyond the bound is
+  refused. Every accepted, waiting and refused connection produces a log line
+  on UART0.
+- The limits (one console bridge session, one command at a time) are
+  documented in `firmware/README.md`.
+
+**Verification:** QEMU tests 12 and 13 (bridge session active while a command
+session runs `status`/`fan`; refused second `console`; `console kill`; a command
+waiting behind a control sequence) and the concurrent heap loop (`REQ-012`).
 
 ## REQ-003-06 — Banner and server identification (Should)
 
@@ -84,8 +126,12 @@ leak its WiFi PSK, the bootstrap key blob or other secrets in the banner.
 - A client that disconnects at any point (handshake, auth, bridge, upload)
   leaves the device in a consistent state: no slot switch, bridge released,
   UART2 flushed.
-- Heap must not grow across repeated connect/disconnect cycles (checked by
-  logging free heap after each session in the QEMU tests).
+- Cleanup and leak rules hold per session and also for concurrent sessions: an
+  ending session (normal, aborted or killed) releases only its own resources
+  and never disturbs the session in the other slot (`REQ-003-05`).
+- Heap must not grow across repeated connect/disconnect cycles, also with
+  bridge and command sessions overlapping (checked by logging free heap after
+  each session in the QEMU tests).
 
-**Verification:** QEMU test 3 plus a repeated-connection loop asserting stable
-free heap.
+**Verification:** QEMU test 3 plus the repeated-connection and
+concurrent-session heap loops asserting stable free heap.

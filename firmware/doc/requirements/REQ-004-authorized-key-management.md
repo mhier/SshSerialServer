@@ -1,7 +1,11 @@
 # REQ-004 — Authorized Key Management (Keyring)
 
 **Category:** Access control / keyring
-**Status:** Draft
+**Status:** Changed (2026-12-29)
+
+> **Changed (2026-12-29):** lockout protection is tied to the session that
+> executes the key command; a key used by a concurrently active console session
+> is not protected (`REQ-003-05`).
 
 ---
 
@@ -94,8 +98,14 @@ One rule, applied to every key without exception:
   that key cannot be the one being removed, the usable key count can never be
   driven to zero over SSH. Removing the last remaining key would require a
   session logged in with a different key that still exists.
-- Removing a different key is always allowed — there is no root-key exception
+- Removing a different key is always allowed - there is no root-key exception
   and no "key in use by no one" special case.
+- The protected key is the key that authenticated the session executing the key
+  command. Key commands only run in the command slot (`REQ-003-05`), so keyring
+  modifications never overlap. A key that authenticated a concurrently active
+  console session is not protected: `key remove` may remove it and
+  `key clear yes` removes it like any other non-own key. The invariant still
+  holds, because the executing session's own key always remains.
 - Recovery when a key is lost: the Kconfig seed keys are re-imported after an
   NVS erase (documented in the README).
 - All key operations are logged with the acting user and the fingerprints of

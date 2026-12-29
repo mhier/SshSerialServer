@@ -1,7 +1,10 @@
 # REQ-001 — Scope, Target Hardware and Operating Environment
 
 **Category:** Scope / system context
-**Status:** Draft
+**Status:** Changed (2026-12-29)
+
+> **Changed (2026-12-29):** added the parallel-access usage scenario
+> (`REQ-003-05`).
 
 ---
 
@@ -72,6 +75,9 @@ changes are part of this deliverable.
 4. **Key administration**: adding/removing teammate keys over SSH without
    reflashing, with all keys treated equally; the Kconfig seed key set is the
    way back in after an NVS erase.
+5. **Parallel access**: while one connection bridges the Raspberry Pi console,
+   a second connection controls the fan, reports `status` or triggers
+   `restart`/`recovery`/`bootsel` (`REQ-003-05`).
 
 ## REQ-001-07 — Assumptions to verify on hardware (Should)
 

@@ -1,7 +1,10 @@
 # REQ-002 — Boot Sequence and System Services
 
 **Category:** System services (boot, storage, persistence, health)
-**Status:** Draft
+**Status:** Changed (2026-12-29)
+
+> **Changed (2026-12-29):** watchdog and dead-session isolation rules for the
+> two session slots (`REQ-003-05`).
 
 ---
 
@@ -87,12 +90,14 @@ fingerprint lines.
 
 ## REQ-002-06 — Task watchdog (Must)
 
-- The IDLE task watchdog and a task watchdog on the SSH, network and fan task
+- The IDLE task watchdog and a task watchdog on the SSH, network and fan tasks
   are enabled (`CONFIG_ESP_TASK_WDT_*` plus per-task
-  `esp_task_wdt_add()`/`esp_task_wdt_reset()`).
+  `esp_task_wdt_add()`/`esp_task_wdt_reset()`). Every active SSH session is
+  covered.
 - A hung SSH session (blocking wolfSSH I/O) must not starve the watchdog: the
   socket receive has a timeout, so a dead peer frees the session instead of
-  hanging the task forever.
+  hanging it forever; a dead or stalled session in one slot must not affect
+  the session in the other slot (`REQ-003-05`).
 - **A timeout panics and reboots** (`CONFIG_ESP_TASK_WDT_PANIC=y` with
   `CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y`): a printing-only watchdog leaves a
   hung device unreachable, so the build fails when the panic option is off.

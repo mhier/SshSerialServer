@@ -1,8 +1,11 @@
 # REQ-007 — Raspberry Pi Control (Power Button, BOOT_SEL)
 
 **Category:** Actuation / RPi control
-**Status:** Changed (2026-12-28)
+**Status:** Changed (2026-12-29)
 
+> **Changed (2026-12-29):** sequences run in the command slot and in parallel
+> to a console bridge session (`REQ-003-05`).
+>
 > **Changed (2026-12-28):** added manual BOOT_SEL control for testing and
 > graceful reboots (`bootsel recovery|normal`).
 
@@ -66,11 +69,16 @@ recovery boot.
 - Both sequences are implemented as a state machine driven from a periodic
   timer/task step (e.g. every 10 ms), **not** with blocking `vTaskDelay` inside
   the SSH handler.
-- Rationale: the SSH task must keep feeding the task watchdog (`REQ-002-06`)
+- Rationale: the session must keep feeding the task watchdog (`REQ-002-06`)
   and notice a client disconnect (channel EOF) while a sequence runs; the
-  command's reply is sent only after the sequence completes. There is no
-  concurrent command to service or refuse — the interface is exec-only, one
-  command per session, one session at a time (`REQ-005-01`, `REQ-003-05`).
+  command's reply is sent only after the sequence completes. The sequence runs
+  in the command slot (`REQ-003-05`) and holds it for its duration (seconds); a
+  command arriving meanwhile waits, while a parallel console bridge session
+  (`REQ-008`) is unaffected.
+- RPi control commands (`restart`, `recovery`, `bootsel`) may run in parallel
+  to an active console bridge session; the bridge session is not interrupted
+  from the ESP32 side (the Pi's console output simply stops and resumes with
+  the power cycle).
 - Every transition is logged with timestamps (`press`, `release`, `boot_sel on/off`).
 
 ## REQ-007-05 — Configuration (Must)
@@ -117,6 +125,8 @@ procedure in `REQ-012`, executed on a real board.
 - The `restart` and `recovery` sequences override any manual state as specified
   in `REQ-007-02` and `REQ-007-03` (`restart` ensures released; `recovery`
   asserts and then releases BOOT_SEL itself).
+- `bootsel recovery|normal` runs in the command slot and is therefore serialised
+  with a running power sequence (`REQ-003-05`).
 - Every transition is logged with timestamps (`boot_sel on/off`), like the
   automated sequences (`REQ-007-04`).
 - **Verification:** hardware-only checklist item (`REQ-012-03`); QEMU does not

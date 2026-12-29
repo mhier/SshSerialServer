@@ -2,8 +2,12 @@
 
 **Category:** Non-functional (applies to all functional requirements)
 **Priority convention:** Must / Should / May (MoSCoW)
-**Status:** Draft (derived from the firmware plan, 2026-11-07)
+**Status:** Changed (2026-12-29)
 
+> **Changed (2026-12-29):** concurrency rules for two session slots
+> (`REQ-003-05`): lockout protection per executing session, resource budget,
+> latency and README limitation wording.
+>
 > NFR IDs are `NFR-000-NN`. Functional requirement IDs are `REQ-<doc>-NN`
 > (see `REQ-001` … `REQ-012`). Every functional requirement is additionally
 > bound by the NFRs in this document.
@@ -48,6 +52,11 @@ firmware continues; documented in `firmware/README.md` under "security scope".
   (neither by `key remove` nor by `key clear`). Consequently the number of
   usable keys can never reach zero over SSH — removing the last key always
   requires being logged in with a different, still-existing key.
+- With the two session slots (`REQ-003-05`), the protected key is the key that
+  authenticated the session executing the key command; a key that authenticated
+  a concurrently active console session is not protected. The invariant holds
+  unchanged, because the executing session's own key cannot be removed and
+  therefore at least one key always remains.
 - All control actions (RPi power, fan) have fail-safe defaults at boot: the
   RPi power button is released, BOOT_SEL is not asserted, the fan starts with a
   soft-start ramp.
@@ -62,6 +71,8 @@ back (QEMU test 7).
 - The device runs unattended in the fan airflow of the board with no
   local user; it must survive WiFi outages, SSH client disconnects and
   failed/aborted transfers without needing a power cycle.
+- A stalled or dead session in one slot must never affect the session in the
+  other slot (`REQ-003-05`).
 - A task watchdog covers the SSH, network and fan tasks.
 - Aborted or partially received updates leave no half-written boot slot
   selected.
@@ -100,20 +111,27 @@ hardware checklist).
     the image within `NFR-000-06`.
 - Init RAM must fit the ESP32-WROOM-32 static DRAM budget with wolfSSL/wolfSSH,
   lwIP and WiFi active.
+- The two concurrent session slots (`REQ-003-05`: one console bridge, one
+  command) must fit the same budget: the default configuration leaves room for
+  both, and the heap returns to the same baseline after concurrent sessions
+  end.
 - wolfSSL is trimmed through the single `user_settings.h` (no TLS/DTLS,
   Curve25519 KEX, Ed25519, AES-GCM/CTR, HMAC-SHA2, SHA-256/512).
 
 **Acceptance:** `idf.py size` reports app size < 1 310 720 bytes and no
 over-sized static allocations; free heap after boot equals free heap after
-repeated connect/update cycles (heap is only consumed by the C libraries and
-returns to its baseline).
+repeated connect/update cycles and after concurrent bridge + command cycles
+(heap is only consumed by the C libraries and returns to its baseline).
 
 ## NFR-000-07 — Performance: usable interactive latency and update throughput (Must)
 
 - Serial-console bridge latency (RPi UART → SSH channel, one direction) must be
   ≤ 50 ms for interactive use (`REQ-008-03`).
 - An `ssh` session that only prints the help text, or runs `status`/`fan`/`key
-  list`, must respond in ≤ 500 ms on an established connection.
+  list`, must respond in <= 500 ms on an established connection, also while a
+  console bridge session is active; waiting for the command slot behind an RPi
+  power sequence (`REQ-003-05`) is exempt.
+- The bridge latency target also holds while a command session runs in parallel.
 - A firmware upload over WiFi Should complete in the same order of magnitude as
   the link allows; the streaming sink must not become the bottleneck
   (bounded write sizes per callback).
@@ -196,8 +214,9 @@ log line naming the offered fingerprint.
   component versions are documented in `firmware/README.md`.
 - `firmware/README.md` documents: toolchain install, build/flash, key
   handling/rotation, interactive and exec command reference, tunables,
-  QEMU test invocation, measured limitations (single SSH session) and the
-  hardware verification checklist.
+  QEMU test invocation, measured limitations (one console bridge session at a
+  time plus one command session, `REQ-003-05`) and the hardware verification
+  checklist.
 
 **Acceptance:** a user with no prior knowledge can go from a clean machine to a
 running, SSH-reachable device using only the README.

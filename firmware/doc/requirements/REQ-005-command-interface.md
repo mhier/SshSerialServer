@@ -1,7 +1,11 @@
 # REQ-005 — Command Interface (Exec Commands and Help)
 
 **Category:** User interface / CLI
-**Status:** Changed (2026-12-28)
+**Status:** Changed (2026-12-29)
+
+**Changed (2026-12-29):** added `console kill` (`REQ-003-05`, `REQ-008-04`);
+`sessions` in `status` reports the active session count and `console_session`
+the bridge state; commands run in parallel to a console bridge session.
 
 **Changed (2026-12-28):** added `bootsel recovery|normal` for manual BOOT_SEL
 control (`REQ-007-08`).
@@ -30,6 +34,7 @@ ESP32 Serial Console — <hostname> <version>  <ip>
 Commands (run with: ssh -p <port> <user>@<host> "<command>")
 Run ssh without a command for the interactive console (no -t needed).
   console | serial            connect to the Raspberry-Pi serial console (or run ssh without a command)
+  console kill                terminate an active console session (one console session at a time)
   restart                     restart the Raspberry Pi
   recovery                    restart the Raspberry Pi into recovery
   bootsel recovery|normal     assert/release BOOT_SEL without rebooting the Pi
@@ -55,6 +60,8 @@ Firmware update:
   in exactly the same way a human uses it.
 - The version banner is printed once; nothing is printed on UART2
   (`NFR-000-11`).
+- One console bridge session exists at a time; a second `console` request is
+  refused with an error naming `console kill` (`REQ-003-05`).
 - `exit` / `quit` are accepted as no-ops that close the channel cleanly with
   status 0, so a human can type them and scripts do not need a special case.
 
@@ -65,6 +72,7 @@ Commands are parsed from `wolfSSH_ChannelGetSessionCommand()`:
 | `ssh -p <port> <user>@<host> "<cmd>"` | Action |
 |---|---|
 | `console` / `serial` | bridge UART2 <-> channel until escape/disconnect (`REQ-008`); replays the recent Pi output first (`REQ-008-07`); interactive `ssh` without a command is equivalent (`REQ-005-01`) |
+| `console kill` | terminate the active console bridge session and free the console slot; report whether a session was terminated, exit status 0 (`REQ-003-05`, `REQ-008-04`) |
 | `restart` | pulse the RPi power button (`REQ-007`) |
 | `recovery` | assert BOOT_SEL, pulse power, release (`REQ-007`) |
 | `bootsel recovery` / `bootsel normal` | assert / release BOOT_SEL without a power action, for a graceful Pi reboot (`REQ-007-08`) |
@@ -137,7 +145,8 @@ document set refers to a menu entry.
   `fan_duty_pct` (commanded duty; in open loop this is the fixed duty),
   `fan_setpoint_rpm` (closed loop only), `fan_setting_source` (`nvs`/`default`),
   `fan_rpm`, `fan_tacho_hz`,
-- `keys` (count of authorized keys, all equal), `sessions` (fixed at 1),
+- `keys` (count of authorized keys, all equal), `sessions` (number of active
+  sessions, 0-2), `console_session` (`active`/`none`),
 - `ota_slot` (running partition label), `ota_state`
   (`valid`/`pending_verify`/`rollback`),
 - `postmortem` (`present`/`none`): the task-watchdog post-mortem record of the
@@ -155,7 +164,8 @@ therefore contain:
 
 - the banner (hostname, version, IP) and the `ssh` invocation form,
 - every command with a one-line description, in the order of `REQ-005-02`,
-  including the hint to invoke the interactive console with `ssh -t`,
+  including the hint to invoke the interactive console with `ssh -t` and the
+  note that only one console session exists at a time (`console kill` ends it),
 - the exact `scp` command line for the current port/user/hostname, with the
   notes that updates are validated and that the device keeps running if the
   image is rejected,
@@ -179,9 +189,12 @@ command set (`NFR-000-08`).
 - No command may leave the session unusable: a rejected action (e.g. an aborted
   `key add`) closes the channel cleanly with a non-zero status and does not
   affect later sessions.
-- All command handlers are non-blocking with respect to the SSH task, except the
-  bridge, which is a documented long-running action with an escape sequence and
-  a keep-alive that still services the socket.
+- All command handlers are non-blocking; a running command occupies only the
+  command slot (`REQ-003-05`) and never blocks or disturbs a parallel console
+  bridge session. The bridge is the documented long-running action, with an
+  escape sequence, `console kill` and a keep-alive that still services the
+  socket; the RPi power sequences hold the command slot for seconds
+  (`REQ-007-04`).
 
 **Verification:** QEMU tests 3 (exec dispatch, no-command help output, exit
 status), 4 (key commands) and 10 (fan commands).
