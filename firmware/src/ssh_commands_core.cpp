@@ -14,20 +14,21 @@ constexpr std::size_t kMaxTokens = 8;
 } /* anonymous namespace */
 
 const CommandDoc kCommandTable[] = {
-    {Verb::Console, "console | serial", "connect to the Raspberry-Pi serial console (or run ssh without a command)"},
-    {Verb::Console, "console kill", "terminate an active console session (one console session at a time)"},
-    {Verb::Restart, "restart", "restart the Raspberry Pi"},
-    {Verb::Recovery, "recovery", "restart the Raspberry Pi into recovery"},
-    {Verb::BootSel, "bootsel recovery|normal", "assert/release BOOT_SEL without rebooting the Pi"},
-    {Verb::Status, "status", "status (fan, network, version)"},
-    {Verb::Fan, "fan [<rpm>|auto [<rpm>]]", "show/set closed-loop RPM setpoint (persisted)"},
-    {Verb::Fan, "fan duty <pct> | open [<pct>]", "show/set open-loop fixed duty (persisted)"},
-    {Verb::Fan, "fan on | off", "enable from stored setting / stop drive (off: runtime only)"},
-    {Verb::Key, "key list|add|remove|clear", "manage authorized SSH keys"},
-    {Verb::Hostkey, "hostkey fp|regen", "show/rotate the SSH host key"},
-    {Verb::Reboot, "reboot", "reboot this device"},
-    {Verb::Exit, "exit | quit", "close the session"},
-    {Verb::Help, "help", "this text"},
+    {Verb::Console, "console | serial",
+     "connect to the Raspberry-Pi serial console (or run ssh without a command)", 30},
+    {Verb::Console, "console kill", "terminate an active console session (one console session at a time)", 30},
+    {Verb::Restart, "restart", "restart the Raspberry Pi", 30},
+    {Verb::Recovery, "recovery", "restart the Raspberry Pi into recovery", 30},
+    {Verb::BootSel, "bootsel recovery|normal", "assert/release BOOT_SEL without rebooting the Pi", 30},
+    {Verb::Status, "status", "status (fan, network, version)", 30},
+    {Verb::Fan, "fan [<rpm>|auto [<rpm>]]", "show/set closed-loop RPM setpoint (persisted)", 31},
+    {Verb::Fan, "fan duty <pct> | open [<pct>]", "show/set open-loop fixed duty (persisted)", 33},
+    {Verb::Fan, "fan on | off", "enable from stored setting / stop drive (off: runtime only)", 31},
+    {Verb::Key, "key list|add|remove|clear", "manage authorized SSH keys", 30},
+    {Verb::Hostkey, "hostkey fp|regen", "show/rotate the SSH host key", 30},
+    {Verb::Reboot, "reboot", "reboot this device", 30},
+    {Verb::Exit, "exit | quit", "close the session", 30},
+    {Verb::Help, "help", "this text", 30},
 };
 const std::size_t kCommandTableLen = sizeof(kCommandTable) / sizeof(kCommandTable[0]);
 

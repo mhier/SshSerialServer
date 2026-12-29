@@ -380,6 +380,13 @@ int cmd_qemu_uart_feed(util::SshChannel &ch, std::string_view arg)
 
 } /* anonymous namespace */
 
+void CommandState::clear()
+{
+    sequence = SequenceHandle{};
+    sequence_kind = nullptr;
+    waiting_sequence = false;
+}
+
 CommandOutcome ssh_commands_start(std::string_view command, util::SshChannel &ch,
                                   std::string_view session_fingerprint, CommandState &state)
 {

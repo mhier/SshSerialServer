@@ -21,6 +21,9 @@ struct CommandState {
     SequenceHandle sequence;       /* valid while waiting_sequence is set */
     const char *sequence_kind = nullptr; /* "restart" or "recovery" */
     bool waiting_sequence = false;
+
+    /* Reset to the idle state in place (no large temporary on the SSH task stack). */
+    void clear();
 };
 
 /* Result of one command step (SPEC-007). reboot_pending travels with the

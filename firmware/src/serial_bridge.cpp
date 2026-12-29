@@ -10,7 +10,7 @@
  * overflow needs shared index updates, which a strict SPSC ring cannot do
  * safely. Hold times are bounded by one memcpy; at 115200 sustained (~120 B
  * per 10 ms poll vs 4096 B capacity) the ring must not overflow anyway
- * (REQ-008-08). Deviation reported in the implementation notes. */
+ * (REQ-008-08). */
 #include "serial_bridge.hpp"
 
 #include <atomic>
@@ -284,19 +284,23 @@ std::size_t s_replay_len = 0;
 std::uint8_t s_snapshot[config::kHistoryBytes + config::kHistoryMaxLine];
 #endif
 
-/* A console session attaches to the reader's forward path (REQ-008-08). */
-void bridge_attach()
+/* A console session attaches to the reader's forward path (REQ-008-08).
+ * Returns false when the degraded-mode UART2 driver cannot be installed, so
+ * the console request is refused instead of running without a transport. */
+bool bridge_attach()
 {
 #if CONFIG_APP_RPI_HISTORY_ENABLE
     s_bridge_attached.store(true, std::memory_order_release);
+    return true;
 #else
     /* Degraded mode: the bridge owns RX for its duration only. */
     const esp_err_t err = uart_driver_install_shared();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "UART2 driver install failed: %s", esp_err_to_name(err));
-        return;
+        return false;
     }
     s_bridge_attached.store(true, std::memory_order_release);
+    return true;
 #endif
 }
 
@@ -375,7 +379,9 @@ bool bridge_begin(util::SshChannel &ch)
     /* Attach before the snapshot: bytes received during the replay are
      * buffered in the forward ring (never lost) and follow the replay in
      * order (REQ-008-07/08). */
-    bridge_attach();
+    if (!bridge_attach()) {
+        return false;
+    }
     s_kill_requested = false;
     s_replay_offset = 0;
 #if CONFIG_APP_RPI_HISTORY_ENABLE
@@ -430,13 +436,16 @@ BridgeEvent bridge_step(util::SshChannel &ch)
      * including Ctrl-C, is forwarded unchanged. */
     std::uint8_t in[kIoChunk];
     const std::size_t n = ch.read_input(in, sizeof(in));
-    for (std::size_t i = 0; i < n; ++i) {
-        if (in[i] == config::kBridgeEscape) {
-            return BridgeEvent::Escape;
-        }
+    std::size_t forward = 0;
+    while (forward < n && in[forward] != config::kBridgeEscape) {
+        ++forward;
     }
-    if (n > 0 && !transport().write(in, n)) {
+    /* Bytes before the escape in the same chunk still belong to the Pi. */
+    if (forward > 0 && !transport().write(in, forward)) {
         return BridgeEvent::UartError;
+    }
+    if (forward < n) {
+        return BridgeEvent::Escape;
     }
 
     /* Pi output -> channel: at most one 256 B chunk per step, and only while

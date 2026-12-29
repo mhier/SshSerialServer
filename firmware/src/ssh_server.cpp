@@ -69,10 +69,9 @@ constexpr std::uint32_t kStepTickMs = 10;
 constexpr std::uint32_t kIdleTimeoutMs = 120000;
 constexpr std::uint32_t kCloseDrainMs = 2000;
 
-/* Pause before esp_restart(): lets UART0 drain the final log lines, and gives
- * the flash writes of a committed scp update time to settle, because a reset
- * landing right after them makes the emulated board crash in the next boot
- * before app_main. Longer than the 100 ms of SPEC-006 for that reason. */
+/* Pause before esp_restart(): lets UART0 drain the final log lines and gives
+ * the flash writes of a committed scp update about a second to settle, so a
+ * QEMU guest reads them before the reset. */
 constexpr std::uint32_t kRestartPauseMs = 1000;
 
 /* Per-connection output staging: the largest synchronous command outputs fit
@@ -335,6 +334,34 @@ private:
     int fd_ = -1;
 };
 
+/* Accepted socket: closes on every early return; ownership moves into the
+ * session guard once the wolfSSH session exists (SPEC-000). */
+class FdGuard {
+public:
+    FdGuard() = default;
+    explicit FdGuard(int fd) : fd_(fd) {}
+    ~FdGuard() { reset(); }
+    FdGuard(const FdGuard &) = delete;
+    FdGuard &operator=(const FdGuard &) = delete;
+
+    void reset(int fd = -1)
+    {
+        if (fd_ >= 0) {
+            close(fd_);
+        }
+        fd_ = fd;
+    }
+    int release()
+    {
+        const int fd = fd_;
+        fd_ = -1;
+        return fd;
+    }
+
+private:
+    int fd_ = -1;
+};
+
 /* --- Per-connection state ----------------------------------------------------
  * SessionCtx is handed to the wolfSSH callbacks as their context (user auth
  * and channel requests). */
@@ -351,7 +378,18 @@ struct SessionCtx {
 
     std::string_view exec_view() const { return {exec_command, exec_len}; }
     void set_exec_command(const char *command, word32 length);
+    void clear();
 };
+
+void SessionCtx::clear()
+{
+    shell_requested = false;
+    pty_requested = false;
+    exec_command[0] = '\0';
+    exec_len = 0;
+    session_fingerprint[0] = '\0';
+    have_session_key = false;
+}
 
 void SessionCtx::set_exec_command(const char *command, word32 length)
 {
@@ -595,12 +633,40 @@ bool send_transient(int st)
            st == WS_REKEYING || st == WS_CHANNEL_CLOSED;
 }
 
+/* A wolfSSH_stream_exit() status that leaves the exit status and the channel
+ * close to be retried on the next loop pass. */
+bool exit_send_transient(int st)
+{
+    return st == WS_WANT_READ || st == WS_WANT_WRITE || st == WS_REKEYING ||
+           st == WS_WINDOW_FULL;
+}
+
 /* --- Connection release and event-loop helpers -------------------------------------------------------------------- */
 
 bool command_slot_busy()
 {
     for (const Connection &conn : s_connections) {
         if (conn.slot_held && conn.kind != RequestKind::Console) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool waiting_request_pending()
+{
+    for (const Connection &conn : s_connections) {
+        if (conn.state == ConnState::Waiting) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool any_reboot_pending()
+{
+    for (const Connection &conn : s_connections) {
+        if (conn.reboot_pending) {
             return true;
         }
     }
@@ -669,8 +735,8 @@ void release_connection(Connection &conn, const char *reason)
     conn.ticket = 0;
     conn.out.clear();
     conn.err.clear();
-    conn.sctx = SessionCtx{};
-    conn.cmd = CommandState{};
+    conn.sctx.clear();
+    conn.cmd.clear();
 
     ESP_LOGI(TAG, "session closed (%s), free heap: %u", reason,
              static_cast<unsigned>(esp_get_free_heap_size()));
@@ -871,9 +937,10 @@ void start_request(Connection &conn, bool scp, std::uint32_t now)
         conn.kind = RequestKind::None;
     }
 
-    if (command_slot_busy()) {
-        /* FIFO: the request stays in the connection entry and runs as soon as
-         * the command slot frees; it is never refused (REQ-003-05). */
+    if (command_slot_busy() || waiting_request_pending() || any_reboot_pending()) {
+        /* FIFO: the request stays in the connection entry and runs after any
+         * older waiting request as soon as the command slot frees; it is
+         * never refused (REQ-003-05). */
         conn.ticket = ++s_ticket_counter;
         conn.state = ConnState::Waiting;
         ESP_LOGI(TAG, "command queued (command slot busy)");
@@ -885,7 +952,7 @@ void start_request(Connection &conn, bool scp, std::uint32_t now)
 /* Admit the oldest waiting command request once the command slot is free. */
 void try_admit_waiting()
 {
-    if (command_slot_busy()) {
+    if (command_slot_busy() || any_reboot_pending()) {
         return;
     }
     Connection *next = nullptr;
@@ -910,7 +977,6 @@ void step_handshake(Connection &conn, std::uint32_t now)
     track_activity(conn, now);
     const int r = wolfSSH_accept(conn.session.get());
     if (accept_want_more(conn.session.get(), r)) {
-        track_activity(conn, now);
         if (now - conn.last_activity_ms >= kIdleTimeoutMs) {
             ESP_LOGW(TAG, "peer idle during the handshake; session closed");
             release_connection(conn, "handshake-timeout");
@@ -999,13 +1065,21 @@ void step_closing(Connection &conn, std::uint32_t now)
         release_connection(conn, conn.close_reason);
         return;
     }
-    /* The exit status goes out once the staged output is on the wire, so the
-     * client sees the reply before the channel close. */
-    if (!conn.exit_sent && conn.out.pending().empty() && conn.err.pending().empty()) {
+    /* The exit status and channel close go out once the staged output is on
+     * the wire, so the client sees the reply before the close. Transient want
+     * and rekey states keep the exit pending for the next pass; the session
+     * is released only after they were sent (SPEC-006). */
+    if (!conn.exit_sent && !wolfSSH_OutputPending(conn.session.get()) &&
+        conn.out.pending().empty() && conn.err.pending().empty()) {
         const int r = wolfSSH_stream_exit(conn.session.get(), conn.exit_status);
-        if (r == WS_SUCCESS || r == WS_WANT_WRITE) {
+        const int status =
+            (r == WS_FATAL_ERROR) ? wolfSSH_get_error(conn.session.get()) : r;
+        if (status == WS_SUCCESS) {
             conn.exit_sent = true;
-        } else {
+            /* Command finished and exit status on the wire: the command slot
+             * is free for a waiting request. */
+            conn.slot_held = false;
+        } else if (!exit_send_transient(status)) {
             release_connection(conn, conn.close_reason);
             return;
         }
@@ -1034,7 +1108,7 @@ void step_connection(Connection &conn)
         /* Service the socket so a channel close or disconnect of the waiting
          * client is noticed and the entry released. */
         service_connection(conn);
-        if (conn.channel.dead()) {
+        if (conn.channel.dead() || conn.channel_closed || conn.channel.is_closed()) {
             release_connection(conn, "disconnect");
         }
         break;
@@ -1068,6 +1142,7 @@ void accept_connection(int listen_fd)
         ESP_LOGE(TAG, "accept failed: %d", errno);
         return;
     }
+    FdGuard client(client_fd);
 
     Connection *conn = nullptr;
     for (Connection &candidate : s_connections) {
@@ -1080,7 +1155,6 @@ void accept_connection(int listen_fd)
         /* The four-entry table is the bound for concurrent, waiting and
          * handshaking connections (REQ-003-05). */
         ESP_LOGW(TAG, "connection refused (connection limit)");
-        close(client_fd);
         return;
     }
 
@@ -1089,7 +1163,6 @@ void accept_connection(int listen_fd)
     const int flags = fcntl(client_fd, F_GETFL, 0);
     if (flags < 0 || fcntl(client_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         ESP_LOGE(TAG, "cannot set the connection non-blocking: %d", errno);
-        close(client_fd);
         return;
     }
     /* TCP keepalive: a vanished peer is detected in every session state
@@ -1109,7 +1182,6 @@ void accept_connection(int listen_fd)
     WOLFSSH_CTX *const ctx = wolfSSH_CTX_new(WOLFSSH_ENDPOINT_SERVER, nullptr);
     if (ctx == nullptr) {
         ESP_LOGE(TAG, "wolfSSH_CTX_new failed");
-        close(client_fd);
         return;
     }
     conn->ctx.reset(ctx);
@@ -1122,7 +1194,6 @@ void accept_connection(int listen_fd)
     if (key_ret != WS_SUCCESS) {
         ESP_LOGE(TAG, "host key rejected by wolfSSH (ret %d)", key_ret);
         conn->ctx.reset();
-        close(client_fd);
         return;
     }
     wolfSSH_SetUserAuth(ctx, &public_key_auth_cb);
@@ -1137,18 +1208,17 @@ void accept_connection(int listen_fd)
     if (ssh == nullptr) {
         ESP_LOGE(TAG, "wolfSSH_new failed");
         conn->ctx.reset();
-        close(client_fd);
         return;
     }
-    conn->session.reset(ssh, client_fd);
+    conn->session.reset(ssh, client.release());
     wolfSSH_SetUserAuthCtx(ssh, &conn->sctx);
     wolfSSH_SetChannelReqCtx(ssh, &conn->sctx);
     /* The SCP sink stages its announcement on this session's channel. */
     wolfSSH_SetScpRecvCtx(ssh, &conn->channel);
     wolfSSH_set_fd(ssh, client_fd);
 
-    conn->sctx = SessionCtx{};
-    conn->cmd = CommandState{};
+    conn->sctx.clear();
+    conn->cmd.clear();
     conn->out.clear();
     conn->err.clear();
     conn->kind = RequestKind::None;

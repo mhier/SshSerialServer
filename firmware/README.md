@@ -184,6 +184,9 @@ post-mortem fields.
   (console session, running command, waiting connections); a connection beyond
   that bound is refused.
 - `reboot` and a committed `scp` update end every other session.
+- The key lockout protects only the executing session's own key: a key that
+  authenticated a parallel console session is not protected from `key remove`
+  or `key clear yes`.
 - Replayed console history is byte-exact but unlabelled: the client cannot
   tell replayed Pi output from live output.
 - `restart` and `recovery` cut the Pi's power without a clean shutdown

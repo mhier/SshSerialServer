@@ -60,10 +60,11 @@ void ssh_help_render(util::SshChannel &ch, const HelpContext &ctx)
         const cmd_core::CommandDoc &doc = cmd_core::kCommandTable[i];
         append("  ");
         append(doc.usage);
-        /* Align the descriptions near column 30 as in the REQ-005-01 block;
-         * over-long usages get two spaces. */
-        const std::size_t len = std::strlen(doc.usage);
-        const std::size_t pad = (len < 28) ? (28 - len) : 2;
+        /* Align the descriptions at the column fixed by the REQ-005-01 help
+         * block; over-long usages get two spaces. */
+        const std::size_t current = 2 + std::strlen(doc.usage);
+        const std::size_t pad =
+            (doc.description_column > current) ? (doc.description_column - current) : 2;
         for (std::size_t j = 0; j < pad; ++j) {
             append(" ");
         }

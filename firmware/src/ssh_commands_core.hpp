@@ -6,8 +6,8 @@
  * the host unit tests (SPEC-012) verify the parse results. */
 #pragma once
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -105,8 +105,9 @@ RequestClass classify_request(bool shell_requested, bool pty_requested, bool scp
  * of the user-facing help. */
 struct CommandDoc {
     Verb verb;
-    const char *usage;       /* as shown in the help text */
-    const char *description; /* one-line description */
+    const char *usage;              /* as shown in the help text */
+    const char *description;        /* one-line description */
+    std::size_t description_column; /* column where the description starts in the help text */
 };
 
 extern const CommandDoc kCommandTable[];
