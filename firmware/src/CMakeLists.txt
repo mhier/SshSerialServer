@@ -27,7 +27,9 @@ idf_component_register(
         esp_driver_ledc
         esp_driver_pcnt
         esp_timer
+        esp_hw_support
         esp_partition
+        hal
         lwip
         wolfssh
         wolfssl

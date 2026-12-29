@@ -18,7 +18,8 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
 ## Dependencies
 
 - External: `esp_driver_ledc`, `esp_driver_pcnt`, `esp_driver_gpio`,
-  `esp_timer`, `nvs_flash`, FreeRTOS (static task, mutex).
+  `esp_timer`, `esp_hw_support` + `hal` (LEDC reset and the `duty_start`
+  guard, see below), `nvs_flash`, FreeRTOS (static task, mutex).
 - Internal: `config`, `util`.
 - Dependents: `ssh_commands` (`fan ...`), `status`.
 - Pure core `src/fan_core.hpp` (host-tested, `REQ-009-08`): PI step, clamps,
@@ -111,6 +112,17 @@ protect L1 (1 mH) and the BD136/BAT54C path from inrush (`NFR-000-05`).
   relation), non-inverted (high duty = fan on; the Q2/Q1 chain is
   non-inverting). `fan off` sets duty 0 and keeps the timer running for an
   instant restart (2026-12-12 decision).
+- ESP32 LEDC `duty_start` hazard (IDF 5.5): `ledc_update_duty()` busy-waits
+  for the hardware `duty_start` bit to self-clear with interrupts disabled
+  and no timeout, and a CPU or panic reset does not reset the LEDC
+  peripheral. A stale bit left set makes `fan_init()` spin in
+  `ledc_channel_config()` until the interrupt watchdog panics, and every
+  reset keeps the bit set (unbounded boot loop). Two guards: `fan_hw_init()`
+  resets the LEDC peripheral (`periph_module_reset(PERIPH_LEDC_MODULE)`)
+  before the driver configures it, and `fan_drive_apply()` skips an update
+  while `conf1.duty_start` is still set (and skips unchanged duties); the
+  next call retries, including from the 100 ms loop while the drive is off,
+  so a deferred `fan off` is not lost.
 - Tacho: IO13 (`CONFIG_APP_FAN_TACHO_GPIO`), PCNT hardware counter with
   both edge actions increasing and a 1 us hardware glitch filter. A periodic
   `esp_timer` poll (`CONFIG_APP_FAN_TACHO_POLL_US`, default 1 ms) reads and

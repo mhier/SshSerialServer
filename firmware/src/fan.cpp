@@ -16,12 +16,14 @@
 #include "driver/ledc.h"
 #include "driver/pulse_cnt.h"
 #include "esp_log.h"
+#include "esp_private/periph_ctrl.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "fan_core.hpp"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hal/ledc_ll.h"
 #include "nvs_flash.h"
 
 static const char *TAG = "fan";
@@ -101,8 +103,24 @@ fan_core::Mode setting_mode()
 
 /* --- Hardware (REQ-009-01/02) ---------------------------------------------- */
 
+/* ESP32 LEDC duty-start hazard (IDF 5.5): ledc_update_duty() busy-waits for
+ * the hardware duty_start bit to self-clear, with interrupts disabled and no
+ * timeout. A CPU reset does not reset the LEDC peripheral, so a bit left set
+ * by a previous boot makes fan_init() spin until the interrupt watchdog
+ * panics, and that reset keeps the bit set (boot loop). The peripheral is
+ * therefore reset before the driver first configures it, and a duty update
+ * is only issued while the bit is clear (SPEC-011). */
+bool ledc_duty_update_pending()
+{
+    ledc_dev_t *const hw = LEDC_LL_GET_HW();
+    return hw->channel_group[kLedcMode].channel[kLedcChannel].conf1.duty_start != 0;
+}
+
 bool fan_hw_init()
 {
+    /* Clear stale LEDC state left by a previous run (SPEC-011). */
+    periph_module_reset(PERIPH_LEDC_MODULE);
+
     /* LEDC: 25 kHz, Kconfig duty resolution, non-inverted (high duty = fan
      * on; the Q2/Q1 chain is non-inverting). */
     ledc_timer_config_t timer = {};
@@ -220,11 +238,22 @@ void tacho_drain_edges()
     s_edge_tail.store(tail, std::memory_order_release);
 }
 
+/* Last duty handed to the LEDC (percent); the channel starts at duty 0 from
+ * ledc_channel_config() in fan_hw_init(). */
+int s_applied_duty = 0;
+
 void fan_drive_apply(int duty_pct)
 {
+    /* Redundant writes are skipped; while the previous duty update is still
+     * pending the call is deferred to the next call instead of entering the
+     * unbounded wait in ledc_update_duty() (ledc_duty_update_pending()). */
+    if (duty_pct == s_applied_duty || ledc_duty_update_pending()) {
+        return;
+    }
     ledc_set_duty(kLedcMode, kLedcChannel,
                   fan_core::duty_to_ledc(duty_pct, config::kFanPwmDutyBits));
     ledc_update_duty(kLedcMode, kLedcChannel);
+    s_applied_duty = duty_pct;
 }
 
 /* --- NVS record (REQ-009-06) ------------------------------------------------ */
@@ -357,8 +386,10 @@ void fan_task(void *)
             if (drive_on) {
                 fan_core::step(s_core, s_cfg, setting_mode(), s_setting.setpoint_rpm,
                                s_setting.duty_pct, rpm, hz, config::kFanWindowMs);
-                fan_drive_apply(s_core.applied_duty_pct);
             }
+            /* Also when the drive is off: a deferred duty update is retried
+             * here, so `fan off` cannot be lost (SPEC-011). */
+            fan_drive_apply(drive_on ? s_core.applied_duty_pct : 0);
             now_state = s_core.state;
             live.state = drive_on ? static_cast<FanDriveState>(s_core.state) : FanDriveState::Off;
             live.duty_pct = drive_on ? static_cast<std::uint8_t>(s_core.applied_duty_pct) : 0;
