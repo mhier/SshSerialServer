@@ -102,6 +102,101 @@ rotate an exposed PSK; those remain separate operator actions. Keep the build
 trees excluded because they necessarily contain generated copies of the active
 configuration even when `SDKCONFIG` is external.
 
+#### Dedicated bootstrap key migration
+
+A personal identity key must not be reused as the bootstrap recovery seed. A
+compromise of that private key would otherwise recover every device with the
+same seed. Prefer one dedicated Ed25519 keypair per device, or per deliberately
+bounded recovery group, and keep its passphrase-protected private half offline.
+The public seed is not secret, and empty-keyring re-import is the intended
+recovery behaviour (REQ-004-01/02); selecting and protecting the corresponding
+private key is an operator responsibility that firmware cannot infer.
+
+All commands in this subsection are manual operator actions. Run them
+interactively and check each result before continuing; none of them is part of
+the build or documentation process.
+
+**1. Create and fingerprint the dedicated keypair.** On a trusted administration
+system, choose a directory on encrypted removable storage outside all source and
+synchronised trees. Replace the example path accordingly:
+
+```sh
+KEY_DIR=/path/to/private/offline/keyring
+install -d -m 700 "$KEY_DIR"
+umask 077
+ssh-keygen -t ed25519 -a 100 \
+  -f "$KEY_DIR/bootstrap_ed25519" \
+  -C "esp32serialconsole-bootstrap"
+ssh-keygen -y -f "$KEY_DIR/bootstrap_ed25519" \
+  > "$KEY_DIR/bootstrap_ed25519.pub"
+ssh-keygen -lf "$KEY_DIR/bootstrap_ed25519.pub"
+```
+
+Enter a new, unique passphrase when prompted and do not leave it empty. Do not
+put the private key or passphrase in Kconfig, on a command line or in any source
+or synchronised tree. After provisioning, unmount the removable storage and
+keep it offline; only its public-key line enters the firmware seed and device
+keyring.
+
+**2. Replace the external recovery seed.** With the out-of-tree `SDKCONFIG`
+configuration described above, from `firmware/` run:
+
+```sh
+cd build && make menuconfig
+```
+
+Under `ESP32SerialConsole application`, set `Bootstrap authorized_keys seed` to
+only the single public-key line from `$KEY_DIR/bootstrap_ed25519.pub`, replacing
+the old personal seed. Never use the private-key file. Save to the cached
+external configuration, not an in-tree `sdkconfig`, then run `make` in that same
+build directory and install the image by the normal flash or field-update
+procedure. The changed seed becomes the recovery path only in the installed
+image. Merely changing it does not change an already populated NVS keyring.
+
+**3. Migrate an existing device without self-lockout.** Substitute the device
+and existing private-key path, then use the old key only to add and inspect the
+new public key:
+
+```sh
+DEVICE=console@<device>
+OLD_KEY=/path/to/existing/personal_ed25519
+NEW_KEY="$KEY_DIR/bootstrap_ed25519"
+ssh -p 22 -i "$OLD_KEY" -o IdentitiesOnly=yes "$DEVICE" "key list"
+ssh -p 22 -i "$OLD_KEY" -o IdentitiesOnly=yes "$DEVICE" \
+  "key add $(cat "$NEW_KEY.pub")"
+ssh -p 22 -i "$OLD_KEY" -o IdentitiesOnly=yes "$DEVICE" "key list"
+ssh-keygen -lf "$NEW_KEY.pub"
+```
+
+Check that the device's new entry has the fingerprint printed by `ssh-keygen`.
+Now authenticate in a separate command session with the new key:
+
+```sh
+ssh -p 22 -i "$NEW_KEY" -o IdentitiesOnly=yes "$DEVICE" "key list"
+```
+
+Do not continue unless this command succeeds and lists the new key. If it fails,
+stop and resolve the problem while the old key is still authorised. After a
+successful new-key login, record the old fingerprint from `key list` and remove
+that old key by fingerprint, which avoids index renumbering:
+
+```sh
+OLD_FP='SHA256:replace-with-the-old-key-fingerprint'
+ssh -p 22 -i "$NEW_KEY" -o IdentitiesOnly=yes "$DEVICE" \
+  "key remove $OLD_FP"
+ssh -p 22 -i "$NEW_KEY" -o IdentitiesOnly=yes "$DEVICE" "key list"
+ssh -p 22 -i "$OLD_KEY" -o IdentitiesOnly=yes "$DEVICE" status
+```
+
+The last command must be rejected; the preceding command must show the new key
+and no old fingerprint. Removing the old key from a session authenticated by
+that same key would be refused by the lockout protection, which is why the
+successful separate new-key session is mandatory. Do not use `key clear yes` or
+erase NVS for this migration: either would remove other runtime keys, and an
+NVS erase also discards the existing keyring before the seed can be imported.
+The seed is imported only when the keyring is empty, for recovery after an NVS
+erase; it is not a privileged key during normal operation.
+
 The configure step resolves ESP-IDF and its tools, installs what is missing
 under `build/deps/`, fetches the wolfSSH submodule and creates the Python
 environment for the QEMU tests. It reports what it found:
