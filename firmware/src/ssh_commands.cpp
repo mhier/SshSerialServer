@@ -244,7 +244,7 @@ void key_list(util::SshChannel &ch)
         return;
     }
     out(ch, "#  origin     type                    comment");
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < config::kKeyringMaxKeys; ++i) {
         const std::optional<KeyEntry> entry = keyring_at(i);
         if (!entry) {
             continue;

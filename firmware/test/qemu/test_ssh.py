@@ -127,3 +127,45 @@ def test_key_commands(qemu, client_key, tmp_path):  # noqa: ARG001
     # The original key is rejected afterwards; the second key still works.
     assert ssh_run(client_key, qemu.port, "status").returncode != 0
     assert ssh_run(extra, qemu.port, "status").returncode == 0
+
+
+def test_key_list_sparse_slots(qemu, client_key, tmp_path):  # noqa: ARG001
+    """QEMU-04: physical slot holes do not hide keys or renumber their stable
+    indices in key list, key remove or key clear output. Every surviving key
+    authenticates and sees the complete list. Covers REQ-004-01/05/06."""
+    keys = {0: client_key}
+    fingerprints = {0: fingerprint_of(client_key)}
+    for index, name in enumerate(("key_b", "key_c", "key_d"), start=1):
+        key = tmp_path / name
+        subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", f"{name}@test",
+                        "-f", str(key), "-q"], check=True)
+        line = key.with_suffix(".pub").read_text().strip()
+        added = ssh_run(client_key, qemu.port, f"key add '{line}'")
+        assert added.returncode == 0, added.stderr
+        match = re.search(r"added #(\d+)", added.stdout)
+        assert match and int(match.group(1)) == index, added.stdout
+        keys[index] = key
+        fingerprints[index] = fingerprint_of(key)
+
+    def list_entries(key: Path, command: str = "key list") -> dict[str, int]:
+        result = ssh_run(key, qemu.port, command)
+        assert result.returncode == 0, result.stderr
+        return {fingerprint: int(index) for index, fingerprint in
+                re.findall(r"(?m)^(\d+)\s+.* (SHA256:\S+)$", result.stdout)}
+
+    # Remove slot 1, leaving a middle hole between slots 0 and 2.
+    expected = {fingerprints[index]: index for index in (0, 2, 3)}
+    assert list_entries(client_key, "key remove 1") == expected
+    for index in (0, 2, 3):
+        assert list_entries(keys[index]) == expected
+
+    # Remove slot 0 from another key's session, leaving a leading hole.
+    expected = {fingerprints[index]: index for index in (2, 3)}
+    assert list_entries(keys[2], "key remove 0") == expected
+    for index in (2, 3):
+        assert list_entries(keys[index]) == expected
+
+    # Clearing down to slot 3 must still print that key at its stable index.
+    expected = {fingerprints[3]: 3}
+    assert list_entries(keys[3], "key clear yes") == expected
+    assert list_entries(keys[3]) == expected
