@@ -453,9 +453,26 @@ extern "C" int public_key_auth_cb(byte auth_type, WS_UserAuthData *auth_data, vo
         }
     }
 
-    ESP_LOGI(TAG, "authenticated: %.*s %s", static_cast<int>(username.size()), username.data(),
-             fingerprint);
     return WOLFSSH_USERAUTH_SUCCESS;
+}
+
+/* wolfSSH reports this result only after verifying a signed request. The auth
+ * callback above also accepts unsigned probes, so logging there would record
+ * unauthenticated probes and bad signatures as successful logins. */
+extern "C" int public_key_auth_result_cb(byte result, WS_UserAuthData *auth_data, void *ctx)
+{
+    (void)ctx;
+    if (result != WOLFSSH_USERAUTH_SUCCESS) {
+        return WS_SUCCESS;
+    }
+
+    const WS_UserAuthData_PublicKey &pk = auth_data->sf.publicKey;
+    const std::span<const std::uint8_t> blob(pk.publicKey, pk.publicKeySz);
+    char fingerprint[util::kFingerprintMaxLen];
+    util::fingerprint(blob, fingerprint);
+    ESP_LOGI(TAG, "authenticated: %.*s %s", static_cast<int>(auth_data->usernameSz),
+             auth_data->username, fingerprint);
+    return WS_SUCCESS;
 }
 
 /* Advertised auth methods: publickey only (REQ-003-03, NFR-000-01). */
@@ -1206,6 +1223,7 @@ void accept_connection(int listen_fd)
         return;
     }
     wolfSSH_SetUserAuth(ctx, &public_key_auth_cb);
+    wolfSSH_SetUserAuthResult(ctx, &public_key_auth_result_cb);
     wolfSSH_SetUserAuthTypes(ctx, &user_auth_types_cb);
     wolfSSH_CTX_SetChannelReqAnyCb(ctx, &channel_req_any_cb);
     wolfSSH_CTX_SetChannelReqShellCb(ctx, &channel_req_shell_cb);

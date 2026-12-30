@@ -26,7 +26,7 @@ if(FW_PYTEST_EXECUTABLE)
     endif()
 else()
     set(FW_PYTEST_VENV "${FW_DEPS_DIR}/pyvenv" CACHE PATH
-        "Python virtual environment with the pinned pytest (SPEC-001-10)")
+        "Python virtual environment with the pinned test dependencies (SPEC-001-10)")
     set(_fw_pytest "${FW_PYTEST_VENV}/bin/pytest")
     set(_fw_venv_python "${FW_PYTEST_VENV}/bin/python")
     set(_fw_pytest_ready FALSE)
@@ -34,7 +34,11 @@ else()
         execute_process(COMMAND "${_fw_pytest}" --version
             OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE _fw_pytest_result)
         if(_fw_pytest_result EQUAL 0)
-            set(_fw_pytest_ready TRUE)
+            execute_process(COMMAND "${_fw_venv_python}" -c "import paramiko"
+                OUTPUT_QUIET ERROR_QUIET RESULT_VARIABLE _fw_paramiko_result)
+            if(_fw_paramiko_result EQUAL 0)
+                set(_fw_pytest_ready TRUE)
+            endif()
         endif()
     endif()
     if(NOT _fw_pytest_ready)
@@ -54,16 +58,16 @@ else()
                     "-DFW_PYTEST_EXECUTABLE=<existing pytest>.")
             endif()
         endif()
-        message(STATUS "FW: installing pytest into ${FW_PYTEST_VENV}")
+        message(STATUS "FW: installing test dependencies into ${FW_PYTEST_VENV}")
         execute_process(
             COMMAND "${FW_PYTEST_VENV}/bin/pip" install
-                    --disable-pip-version-check pytest==9.2.0
+                    --disable-pip-version-check pytest==9.2.0 paramiko==4.0.0
             RESULT_VARIABLE _fw_pip_result)
         if(NOT _fw_pip_result EQUAL 0)
             message(FATAL_ERROR
-                "FW: installing pytest failed. Failed command:\n"
+                "FW: installing test dependencies failed. Failed command:\n"
                 "  ${FW_PYTEST_VENV}/bin/pip install "
-                "--disable-pip-version-check pytest==9.2.0\n"
+                "--disable-pip-version-check pytest==9.2.0 paramiko==4.0.0\n"
                 "Install the venv module of Python 3, provide network access, "
                 "or pass -DFW_PYTEST_EXECUTABLE=<existing pytest>.")
         endif()
@@ -152,6 +156,7 @@ endfunction()
 _fw_add_qemu_test(qemu-01-boot-smoke "test_boot.py::test_boot_smoke")
 _fw_add_qemu_test(qemu-02-persistence "test_boot.py::test_persistence")
 _fw_add_qemu_test(qemu-03-ssh-auth "test_ssh.py::test_ssh_auth")
+_fw_add_qemu_test(qemu-03-auth-audit "test_ssh_audit.py::test_public_key_audit_requires_valid_signature")
 _fw_add_qemu_test(qemu-03-command-length "test_ssh.py::test_exec_command_length_boundaries")
 _fw_add_qemu_test(qemu-04-key-commands "test_ssh.py::test_key_commands")
 _fw_add_qemu_test(qemu-04-key-list-sparse-slots "test_ssh.py::test_key_list_sparse_slots")
