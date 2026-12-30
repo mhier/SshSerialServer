@@ -25,6 +25,8 @@ from conftest import (OTA_REBOOT_MARK, QemuCrash, QemuDevice, RUN_DIR,  # noqa: 
 FEED_CHUNK_BYTES = 240
 CONSOLE_REFUSED = "console session already active; use 'console kill' to terminate it"
 HOST_KEY_RE = re.compile(r"Server host key: \S+ (SHA256:[A-Za-z0-9+/=]+)")
+# RFC 4253 SSH_MSG_IGNORE with an empty string and six zero padding bytes.
+SSH_MSG_IGNORE_PACKET = bytes.fromhex("0000000c060200000000000000000000")
 
 
 def fingerprint_of(key: Path) -> str:
@@ -245,6 +247,21 @@ def conc_qemu(images, request):
     """A fresh flash image with shortened power-sequence timings (QEMU-12)."""
     flash = RUN_DIR / f"flash-{request.node.name}.bin"
     make_flash_image(images, "conc", flash)
+    dev = QemuDevice(flash, flash.stem)
+    try:
+        dev.boot()
+    except BaseException:
+        dev.stop()
+        raise
+    yield dev
+    dev.stop()
+
+
+@pytest.fixture
+def handshake_qemu(images, request):
+    """A fresh flash image with a short absolute handshake deadline."""
+    flash = RUN_DIR / f"flash-{request.node.name}.bin"
+    make_flash_image(images, "handshake", flash)
     dev = QemuDevice(flash, flash.stem)
     try:
         dev.boot()
@@ -942,6 +959,56 @@ def test_stalled_handshake_isolation(qemu, client_key):  # noqa: ARG001
         if raw is not None:
             raw.close()
         console.abort()
+
+
+def test_handshake_deadline_with_peer_traffic(handshake_qemu, client_key):  # noqa: ARG001
+    """QEMU-12: pre-authentication SSH_MSG_IGNORE traffic cannot extend the
+    absolute handshake deadline. Four peers fill the table and keep sending;
+    all entries expire and a normal command succeeds afterwards."""
+    dev = handshake_qemu
+    raw: list[socket.socket] = []
+    stop_drip = threading.Event()
+    drip = None
+    try:
+        mark = dev.log_mark()
+        for _ in range(4):
+            sock = socket.create_connection(("127.0.0.1", dev.port), timeout=10)
+            sock.settimeout(1)
+            sock.sendall(b"SSH-2.0-deadline-test\r\n" + SSH_MSG_IGNORE_PACKET)
+            raw.append(sock)
+        dev.wait_for_log(mark, r"connection accepted from", count=4, timeout=20)
+
+        def drip_ignore_packets():
+            while not stop_drip.wait(0.1):
+                for sock in raw:
+                    try:
+                        sock.sendall(SSH_MSG_IGNORE_PACKET)
+                    except OSError:
+                        pass
+
+        drip = threading.Thread(target=drip_ignore_packets, daemon=True)
+        drip.start()
+
+        refused = ssh_run(client_key, dev.port, "status", timeout=15)
+        assert refused.returncode != 0, "pre-authentication peers did not fill the table"
+        dev.wait_for_log(mark, r"connection refused \(connection limit\)",
+                         count=1, timeout=10)
+        dev.wait_for_log(mark, r"session closed \(handshake-deadline\)",
+                         count=4, timeout=20)
+        assert "handshake-error" not in dev.log_since(mark), dev.log_since(mark)
+
+        stop_drip.set()
+        drip.join(timeout=5)
+        drip = None
+        status = ssh_run(client_key, dev.port, "status", timeout=30)
+        assert status.returncode == 0, status.stderr
+        assert "sessions: 1" in status.stdout, status.stdout
+    finally:
+        stop_drip.set()
+        if drip is not None:
+            drip.join(timeout=5)
+        for sock in raw:
+            sock.close()
 
 
 def test_stalled_command_session_isolation(qemu, images, client_key, tmp_path):  # noqa: ARG001

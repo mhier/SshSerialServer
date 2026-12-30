@@ -174,6 +174,7 @@ _fw_add_qemu_test(qemu-12-scp-wait-failed "test_concurrent.py::test_scp_wait_aft
 _fw_add_qemu_test(qemu-12-scp-wait-aborted "test_concurrent.py::test_scp_wait_after_aborted_upload")
 _fw_add_qemu_test(qemu-12-connection-limit "test_concurrent.py::test_connection_table_limit")
 _fw_add_qemu_test(qemu-12-stalled-handshake "test_concurrent.py::test_stalled_handshake_isolation")
+_fw_add_qemu_test(qemu-12-handshake-deadline "test_concurrent.py::test_handshake_deadline_with_peer_traffic")
 _fw_add_qemu_test(qemu-12-stalled-command "test_concurrent.py::test_stalled_command_session_isolation")
 _fw_add_qemu_test(qemu-12-hostkey-regen-bridge "test_concurrent.py::test_hostkey_regen_with_active_bridge")
 _fw_add_qemu_test(qemu-12-hostkey-regen-handshake "test_concurrent.py::test_hostkey_regen_during_handshake")

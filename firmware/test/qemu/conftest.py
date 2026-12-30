@@ -183,10 +183,12 @@ def _build_image(name: str, seed_key_line: str, version_override: str = "",
 def images(client_key: Path, seed_key_line: str) -> dict[str, Path]:
     """All test images: v1 (default), v2 (distinct version), v2r (rollback
     test), nohist (history disabled), conc (shortened power-sequence timings
-    for the concurrent-session cases). Returns {name: (app_bin, build_dir)}."""
+    for the concurrent-session cases) and handshake (shortened absolute
+    handshake deadline). Returns {name: (app_bin, build_dir)}."""
     if PREBUILT:
         result: dict[str, tuple[Path, Path]] = {}
-        for name in ("v1", "v1norollback", "v2", "v2r", "nohist", "conc"):
+        for name in ("v1", "v1norollback", "v2", "v2r", "nohist", "conc",
+                     "handshake"):
             app = BUILD_DIR / name / "esp32serialconsole.bin"
             if not app.exists():
                 pytest.fail(f"prebuilt QEMU image {name} missing; "
@@ -221,6 +223,9 @@ def images(client_key: Path, seed_key_line: str) -> dict[str, Path]:
             "CONFIG_APP_PWR_HOLD_MS=400",
             "CONFIG_APP_PWR_SETTLE_MS=500",
             "CONFIG_APP_BOOT_SEL_HOLD_MS=500",
+        ]),
+        "handshake": build("handshake", extra_configs=[
+            "CONFIG_APP_SSH_HANDSHAKE_TIMEOUT_MS=5000",
         ]),
     }
 

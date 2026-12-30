@@ -41,6 +41,17 @@ menu "ESP32SerialConsole application"
     string "SSH username"
     default "console"
 
+  config APP_SSH_HANDSHAKE_TIMEOUT_MS
+    int "SSH handshake deadline (ms)"
+    default 180000
+    range 1000 600000
+    help
+        Maximum total time from accepting the TCP connection until the SSH
+        handshake, public-key authentication and session request complete.
+        Received traffic does not extend this deadline; the independent receive
+        idle timeout still applies. The default leaves ample time for RSA
+        verification on the ESP32.
+
   config APP_SSH_ROOT_KEY
     string "Bootstrap authorized_keys seed"
     default ""

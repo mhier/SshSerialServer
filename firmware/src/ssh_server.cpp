@@ -65,8 +65,11 @@ constexpr std::uint32_t kStepTickMs = 10;
 
 /* Idle timeout of the handshake and of the scp sub-state, measured from the
  * last byte received (REQ-002-06); the console bridge and waiting connections
- * have no idle timeout. The closing drain is bounded by kCloseDrainMs. */
+ * have no idle timeout. A separate absolute deadline bounds the whole handshake
+ * from accept, so received traffic cannot keep an unauthenticated entry forever.
+ * The closing drain is bounded by kCloseDrainMs. */
 constexpr std::uint32_t kIdleTimeoutMs = 120000;
+constexpr std::uint32_t kHandshakeTimeoutMs = CONFIG_APP_SSH_HANDSHAKE_TIMEOUT_MS;
 constexpr std::uint32_t kCloseDrainMs = 2000;
 
 /* Pause before esp_restart(): lets UART0 drain the final log lines and gives
@@ -559,6 +562,7 @@ struct Connection {
     std::uint32_t ticket = 0; /* FIFO order of the waiting requests */
     std::uint32_t last_activity_ms = 0;
     std::uint32_t last_rx_bytes = 0;
+    std::uint32_t handshake_deadline_ms = 0;
     std::uint32_t closing_deadline_ms = 0;
 
     SessionCtx sctx;
@@ -733,6 +737,7 @@ void release_connection(Connection &conn, const char *reason)
     conn.exit_status = 0;
     conn.close_reason = nullptr;
     conn.ticket = 0;
+    conn.handshake_deadline_ms = 0;
     conn.out.clear();
     conn.err.clear();
     conn.sctx.clear();
@@ -977,7 +982,10 @@ void step_handshake(Connection &conn, std::uint32_t now)
     track_activity(conn, now);
     const int r = wolfSSH_accept(conn.session.get());
     if (accept_want_more(conn.session.get(), r)) {
-        if (now - conn.last_activity_ms >= kIdleTimeoutMs) {
+        if (static_cast<std::int32_t>(now - conn.handshake_deadline_ms) >= 0) {
+            ESP_LOGW(TAG, "handshake deadline exceeded; session closed");
+            release_connection(conn, "handshake-deadline");
+        } else if (now - conn.last_activity_ms >= kIdleTimeoutMs) {
             ESP_LOGW(TAG, "peer idle during the handshake; session closed");
             release_connection(conn, "handshake-timeout");
         }
@@ -1231,7 +1239,9 @@ void accept_connection(int listen_fd)
     conn->close_reason = nullptr;
     conn->ticket = 0;
     conn->last_rx_bytes = 0;
-    conn->last_activity_ms = now_ms();
+    const std::uint32_t now = now_ms();
+    conn->last_activity_ms = now;
+    conn->handshake_deadline_ms = now + kHandshakeTimeoutMs;
     conn->channel.detach();
     conn->state = ConnState::Handshake;
 
