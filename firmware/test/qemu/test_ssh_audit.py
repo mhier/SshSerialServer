@@ -119,3 +119,32 @@ def test_public_key_audit_requires_valid_signature(qemu, client_key: Path):
     expected = rf"ssh: authenticated: {SSH_USER} {re.escape(fingerprint)}"
     assert len(re.findall(expected, good_log)) == 1, good_log
     assert len(re.findall(r"ssh: authenticated:", good_log)) == 1, good_log
+
+
+def test_rejected_username_is_not_logged(qemu, client_key: Path):
+    """A rejected username cannot inject records or amplify UART output."""
+    key = paramiko.Ed25519Key(filename=str(client_key))
+    fingerprint = fingerprint_of(client_key)
+    marker = "AUTH_FORGERY_MARKER"
+    username = (
+        f"invalid{chr(10)}I (0) ssh: authenticated: {marker}{chr(13)}{chr(10)}"
+        + "u" * 30000
+    )
+
+    mark = qemu.log_mark()
+    transport = _open_transport(qemu.port)
+    try:
+        with pytest.raises(paramiko.AuthenticationException):
+            transport.auth_publickey(username, key)
+        assert not transport.is_authenticated()
+    finally:
+        transport.close()
+    log = _wait_for_close(qemu, mark)
+
+    assert marker not in log, log
+    assert "u" * 128 not in log, log
+    expected = (
+        rf"username refused; key rejected: ssh-ed25519 "
+        rf"{re.escape(fingerprint)}"
+    )
+    assert re.search(expected, log), log

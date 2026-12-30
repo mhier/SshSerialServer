@@ -56,6 +56,9 @@ constexpr std::uint32_t kTaskStackBytes = 8192;
  * connections handshake or wait for the command slot in the table, so four
  * entries bound concurrent, waiting and refused connections (REQ-003-05). */
 constexpr std::size_t kMaxConnections = 4;
+constexpr std::size_t kMaxPreauthConnectionsPerSource = 2;
+constexpr std::size_t kMaxSourceConnectionsPerWindow = 4;
+constexpr std::uint32_t kSourceConnectionWindowMs = 1000;
 
 /* The event loop's select timeout: 1 s while the table is empty (accept
  * cadence, REQ-010-05), 10 ms while any connection is used (paces the bridge
@@ -425,17 +428,16 @@ extern "C" int public_key_auth_cb(byte auth_type, WS_UserAuthData *auth_data, vo
 
     const std::string_view username(reinterpret_cast<const char *>(auth_data->username),
                                     auth_data->usernameSz);
-    if (username != config::kSshUser) {
-        ESP_LOGW(TAG, "username '%.*s' refused", static_cast<int>(username.size()),
-                 username.data());
-        return WOLFSSH_USERAUTH_INVALID_USER;
-    }
-
     const WS_UserAuthData_PublicKey &pk = auth_data->sf.publicKey;
     const std::span<const std::uint8_t> blob(pk.publicKey, pk.publicKeySz);
-
     char fingerprint[util::kFingerprintMaxLen];
     util::fingerprint(blob, fingerprint);
+
+    if (username != config::kSshUser) {
+        ESP_LOGW(TAG, "username refused; key rejected: %.*s %s",
+                 static_cast<int>(pk.publicKeyTypeSz), pk.publicKeyType, fingerprint);
+        return WOLFSSH_USERAUTH_INVALID_USER;
+    }
 
     if (!keyring_matches(blob)) {
         ESP_LOGW(TAG, "key rejected: %.*s %s", static_cast<int>(pk.publicKeyTypeSz),
@@ -582,6 +584,7 @@ struct Connection {
     std::uint32_t last_rx_bytes = 0;
     std::uint32_t handshake_deadline_ms = 0;
     std::uint32_t closing_deadline_ms = 0;
+    std::uint32_t peer_address = 0;
 
     SessionCtx sctx;
     CommandState cmd;
@@ -590,7 +593,16 @@ struct Connection {
     SessionChannel channel;
 };
 
+struct SourceRate {
+    std::uint32_t address = 0;
+    std::uint32_t window_started_ms = 0;
+    std::uint32_t last_seen_ms = 0;
+    std::uint8_t connections = 0;
+    bool used = false;
+};
+
 Connection s_connections[kMaxConnections];
+std::array<SourceRate, 16> s_source_rates{};
 std::uint32_t s_ticket_counter = 0;
 
 StackType_t s_task_stack[kTaskStackBytes / sizeof(StackType_t)];
@@ -600,6 +612,64 @@ int s_listen_fd = -1;
 std::uint32_t now_ms()
 {
     return static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
+}
+
+std::size_t source_handshake_count(std::uint32_t address)
+{
+    std::size_t count = 0;
+    for (const Connection &conn : s_connections) {
+        if (conn.state == ConnState::Handshake && conn.peer_address == address) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool source_rate_allowed(std::uint32_t address, std::uint32_t now)
+{
+    SourceRate *record = nullptr;
+    SourceRate *oldest = &s_source_rates.front();
+    for (SourceRate &candidate : s_source_rates) {
+        if (candidate.used && candidate.address == address) {
+            record = &candidate;
+            break;
+        }
+        if (!candidate.used) {
+            oldest = &candidate;
+            break;
+        }
+        if (now - candidate.last_seen_ms > now - oldest->last_seen_ms) {
+            oldest = &candidate;
+        }
+    }
+    if (record == nullptr) {
+        record = oldest;
+        *record = SourceRate{};
+        record->used = true;
+        record->address = address;
+        record->window_started_ms = now;
+    } else if (now - record->window_started_ms >= kSourceConnectionWindowMs) {
+        record->window_started_ms = now;
+        record->connections = 0;
+    }
+    record->last_seen_ms = now;
+    if (record->connections >= kMaxSourceConnectionsPerWindow) {
+        return false;
+    }
+    ++record->connections;
+    return true;
+}
+
+void note_source_handshake_success(std::uint32_t address, std::uint32_t now)
+{
+    for (SourceRate &record : s_source_rates) {
+        if (record.used && record.address == address) {
+            record.window_started_ms = now;
+            record.last_seen_ms = now;
+            record.connections = 0;
+            return;
+        }
+    }
 }
 
 /* Transient statuses: flow control, rekeying, a peer half-close or close, and
@@ -756,6 +826,7 @@ void release_connection(Connection &conn, const char *reason)
     conn.close_reason = nullptr;
     conn.ticket = 0;
     conn.handshake_deadline_ms = 0;
+    conn.peer_address = 0;
     conn.out.clear();
     conn.err.clear();
     conn.sctx.clear();
@@ -1012,6 +1083,7 @@ void step_handshake(Connection &conn, std::uint32_t now)
     conn.last_activity_ms = now;
 
     if (r == WS_SCP_INIT) {
+        note_source_handshake_success(conn.peer_address, now);
         /* An `scp -t ...` exec request: wolfSSH auto-detected the SCP
          * command; the receive session runs in the command slot. */
         conn.channel.attach(conn.session.get(), wolfSSH_ChannelNext(conn.session.get(), nullptr));
@@ -1026,6 +1098,7 @@ void step_handshake(Connection &conn, std::uint32_t now)
         release_connection(conn, "handshake-error");
         return;
     }
+    note_source_handshake_success(conn.peer_address, now);
     conn.channel.attach(conn.session.get(), wolfSSH_ChannelNext(conn.session.get(), nullptr));
     start_request(conn, false, now);
 }
@@ -1184,6 +1257,18 @@ void accept_connection(int listen_fd)
         return;
     }
 
+    const std::uint32_t peer_address = peer.sin_addr.s_addr;
+    if (source_handshake_count(peer_address) >= kMaxPreauthConnectionsPerSource) {
+        ESP_LOGW(TAG, "connection refused (source handshake limit) from %s",
+                 inet_ntoa(peer.sin_addr));
+        return;
+    }
+    if (!source_rate_allowed(peer_address, now_ms())) {
+        ESP_LOGW(TAG, "connection refused (source connection rate limit) from %s",
+                 inet_ntoa(peer.sin_addr));
+        return;
+    }
+
     /* Non-blocking socket: the handshake and every later step report the want
      * states instead of blocking the task (SPEC-002 D1). */
     const int flags = fcntl(client_fd, F_GETFL, 0);
@@ -1258,6 +1343,7 @@ void accept_connection(int listen_fd)
     conn->close_reason = nullptr;
     conn->ticket = 0;
     conn->last_rx_bytes = 0;
+    conn->peer_address = peer_address;
     const std::uint32_t now = now_ms();
     conn->last_activity_ms = now;
     conn->handshake_deadline_ms = now + kHandshakeTimeoutMs;

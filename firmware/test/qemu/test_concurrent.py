@@ -1026,20 +1026,20 @@ def test_stalled_handshake_isolation(qemu, client_key):  # noqa: ARG001
 
 def test_handshake_deadline_with_peer_traffic(handshake_qemu, client_key):  # noqa: ARG001
     """QEMU-12: pre-authentication SSH_MSG_IGNORE traffic cannot extend the
-    absolute handshake deadline. Four peers fill the table and keep sending;
-    all entries expire and a normal command succeeds afterwards."""
+    absolute handshake deadline. Two peers reach the per-source limit and keep
+    sending; both expire and a normal command succeeds afterwards."""
     dev = handshake_qemu
     raw: list[socket.socket] = []
     stop_drip = threading.Event()
     drip = None
     try:
         mark = dev.log_mark()
-        for _ in range(4):
+        for _ in range(2):
             sock = socket.create_connection(("127.0.0.1", dev.port), timeout=10)
             sock.settimeout(1)
             sock.sendall(b"SSH-2.0-deadline-test\r\n" + SSH_MSG_IGNORE_PACKET)
             raw.append(sock)
-        dev.wait_for_log(mark, r"connection accepted from", count=4, timeout=20)
+        dev.wait_for_log(mark, r"connection accepted from", count=2, timeout=20)
 
         def drip_ignore_packets():
             while not stop_drip.wait(0.1):
@@ -1053,11 +1053,11 @@ def test_handshake_deadline_with_peer_traffic(handshake_qemu, client_key):  # no
         drip.start()
 
         refused = ssh_run(client_key, dev.port, "status", timeout=15)
-        assert refused.returncode != 0, "pre-authentication peers did not fill the table"
-        dev.wait_for_log(mark, r"connection refused \(connection limit\)",
+        assert refused.returncode != 0, "per-source handshake cap did not reject a peer"
+        dev.wait_for_log(mark, r"connection refused \(source handshake limit\)",
                          count=1, timeout=10)
         dev.wait_for_log(mark, r"session closed \(handshake-deadline\)",
-                         count=4, timeout=20)
+                         count=2, timeout=20)
         assert "handshake-error" not in dev.log_since(mark), dev.log_since(mark)
 
         stop_drip.set()
@@ -1070,6 +1070,69 @@ def test_handshake_deadline_with_peer_traffic(handshake_qemu, client_key):  # no
         stop_drip.set()
         if drip is not None:
             drip.join(timeout=5)
+        for sock in raw:
+            sock.close()
+
+
+def test_preauth_source_handshake_limit(qemu, client_key):  # noqa: ARG001
+    """QEMU-12: one source cannot monopolise pre-authentication entries."""
+    dev = qemu
+    raw: list[socket.socket] = []
+    rejected = None
+    try:
+        mark = dev.log_mark()
+        for _ in range(2):
+            raw.append(socket.create_connection(("127.0.0.1", dev.port), timeout=10))
+        dev.wait_for_log(mark, r"connection accepted from", count=2, timeout=20)
+
+        rejected = socket.create_connection(("127.0.0.1", dev.port), timeout=10)
+        dev.wait_for_log(mark, r"connection refused \(source handshake limit\)",
+                         count=1, timeout=20)
+    finally:
+        if rejected is not None:
+            rejected.close()
+        for sock in raw:
+            sock.close()
+
+
+def test_preauth_reconnect_rate_limit(qemu, client_key):
+    """QEMU-12: immediate reconnect churn is refused until the rate window ends."""
+    dev = qemu
+    raw: list[socket.socket] = []
+    churned = None
+    rejected = None
+    try:
+        mark = dev.log_mark()
+        for _ in range(2):
+            raw.append(socket.create_connection(("127.0.0.1", dev.port), timeout=10))
+        dev.wait_for_log(mark, r"connection accepted from", count=2, timeout=20)
+
+        raw.pop(0).close()
+        dev.wait_for_log(mark, r"session closed \(", count=1, timeout=20)
+        for _ in range(2):
+            churn_mark = dev.log_mark()
+            churned = socket.create_connection(("127.0.0.1", dev.port), timeout=10)
+            dev.wait_for_log(churn_mark, r"connection accepted from", count=1,
+                             timeout=20)
+            churned.close()
+            churned = None
+            dev.wait_for_log(churn_mark, r"session closed \(", count=1, timeout=20)
+
+        rejected = socket.create_connection(("127.0.0.1", dev.port), timeout=10)
+        dev.wait_for_log(
+            mark, r"connection refused \(source connection rate limit\)",
+            count=1, timeout=20)
+        rejected.close()
+        rejected = None
+
+        time.sleep(1.1)
+        status = ssh_run(client_key, dev.port, "status")
+        assert status.returncode == 0, status.stderr
+    finally:
+        if churned is not None:
+            churned.close()
+        if rejected is not None:
+            rejected.close()
         for sock in raw:
             sock.close()
 
