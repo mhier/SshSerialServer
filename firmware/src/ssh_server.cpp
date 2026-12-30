@@ -372,9 +372,10 @@ struct SessionCtx {
     bool shell_requested = false;
     bool pty_requested = false;
     /* Copy of the exec command: the wolfSSH-owned string must not be kept
-     * across the handshake. One byte more than the length cap keeps an
-     * over-long command recognisable for the parser (REQ-005-07). */
-    char exec_command[config::kCmdMaxLen + 1] = {};
+     * across the handshake. One byte beyond the length cap keeps an over-long
+     * command recognisable for the parser; the final byte holds the terminator
+     * (REQ-005-07). */
+    char exec_command[config::kCmdMaxLen + 2] = {};
     std::size_t exec_len = 0;
     char session_fingerprint[util::kFingerprintMaxLen] = {};
     bool have_session_key = false;

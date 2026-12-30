@@ -75,6 +75,26 @@ def test_ssh_auth(qemu, client_key):  # noqa: ARG001
     assert fp1 != fp2, "hostkey regen did not rotate the key"
 
 
+def test_exec_command_length_boundaries(qemu, client_key):  # noqa: ARG001
+    """Exec storage preserves cap-sized commands and rejects longer input.
+
+    The QEMU images use the default CONFIG_APP_SSH_CMD_MAX_LEN of 1024.
+    Covers REQ-005-07 through the real SSH request and SessionCtx path.
+    """
+    max_len = 1024
+    for length in (max_len - 1, max_len):
+        command = "help".ljust(length)
+        result = ssh_run(client_key, qemu.port, command)
+        assert result.returncode == 0, f"{length}-byte command failed: {result.stderr}"
+        assert "ESP32 Serial Console" in result.stdout
+
+    for length in (max_len + 1, 4 * max_len):
+        command = "help".ljust(length)
+        result = ssh_run(client_key, qemu.port, command)
+        assert result.returncode != 0, f"{length}-byte command was accepted"
+        assert "command too long" in result.stderr, result.stderr
+
+
 def test_key_commands(qemu, client_key, tmp_path):  # noqa: ARG001
     """QEMU-04: log in with the only key -> key remove <own> and key clear
     yes are refused; add an Ed25519 key -> log in with it -> remove the
