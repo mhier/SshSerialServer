@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+import paramiko
 import pytest
 
 from conftest import (OTA_REBOOT_MARK, QemuCrash, QemuDevice, RUN_DIR,  # noqa: F401
@@ -601,6 +602,68 @@ def test_console_slot_contention(qemu, client_key):  # noqa: ARG001
         assert "console_session: none" in status.stdout, status.stdout
     finally:
         console.abort()
+
+
+def test_forward_output_session_isolation(qemu, client_key):  # noqa: ARG001
+    """QEMU-13: output left queued for one console is not forwarded to the
+    next console, while continuous history and new live output are preserved.
+    Covers REQ-003-05, REQ-008-04/07/08."""
+    history_anchor = b"history anchor\r\n"
+    stale_tail = b"first live tail\r\n"
+    new_live = b"new console live bytes\r\n"
+    # Fill Paramiko's minimum 32 KiB receive window, output staging and the
+    # forward ring. Both anchors stay in history and the tail anchor stays
+    # queued in the forward ring under sustained downstream backpressure.
+    live_tail = ((b"p" * 63 + b"\n") * 640 + history_anchor +
+                 (b"t" * 63 + b"\n") * 15 + stale_tail)
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    console = None
+    try:
+        client.connect(
+            "127.0.0.1",
+            port=qemu.port,
+            username="console",
+            key_filename=str(client_key),
+            look_for_keys=False,
+            allow_agent=False,
+            timeout=30,
+        )
+        transport = client.get_transport()
+        assert transport is not None
+        # Never read stdout: the advertised window stays full once the server
+        # fills it, while reader-to-forward-ring production continues.
+        channel = transport.open_session(window_size=32 * 1024, timeout=30)
+        channel.exec_command("console")
+        qemu.wait_for(r"console session started", timeout=30)
+        live_mark = qemu.log_mark()
+        feed_stub(client_key, qemu.port, live_tail)
+        qemu.wait_for_log(live_mark, r"forward ring overflow", timeout=30)
+        time.sleep(0.2)  # allow several 10 ms reader polls after the feed
+
+        close_mark = qemu.log_mark()
+        channel.send(b"\x1d")
+        qemu.wait_for_log(close_mark, r"bridge closed \(escape\)", timeout=30)
+        channel.close()
+        client.close()
+
+        console = ConsoleSession(client_key, qemu.port)
+        qemu.wait_for_log(close_mark, r"console session started", timeout=30)
+        feed_stub(client_key, qemu.port, new_live)
+        console.wait_for(new_live)
+        console.send(b"\x1d")
+        rc, out, err = console.end(timeout=30)
+        assert rc == 0, err.decode(errors="replace")
+        assert out.count(history_anchor) == 1
+        assert out.count(stale_tail) == 1, out
+        assert out.count(new_live) == 1
+        assert out.index(history_anchor) < out.index(stale_tail)
+        assert out.endswith(new_live), out
+    finally:
+        client.close()
+        if console is not None:
+            console.abort()
 
 
 def test_console_kill_frees_slot(qemu, client_key):  # noqa: ARG001

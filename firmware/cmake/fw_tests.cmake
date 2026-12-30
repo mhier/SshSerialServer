@@ -189,6 +189,7 @@ _fw_add_qemu_test(qemu-12-command-fifo "test_concurrent.py::test_fifo_admission_
 _fw_add_qemu_test(qemu-12-slot-freed-at-exit "test_concurrent.py::test_slot_freed_before_closing_drain")
 _fw_add_qemu_test(qemu-12-queued-restart-reboot "test_concurrent.py::test_queued_restart_not_admitted_during_reboot")
 _fw_add_qemu_test(qemu-13-console-slot "test_concurrent.py::test_console_slot_contention")
+_fw_add_qemu_test(qemu-13-forward-isolation "test_concurrent.py::test_forward_output_session_isolation")
 _fw_add_qemu_test(qemu-13-console-kill "test_concurrent.py::test_console_kill_frees_slot")
 _fw_add_qemu_test(qemu-13-console-kill-none "test_concurrent.py::test_console_kill_without_active_bridge")
 _fw_add_qemu_test(qemu-heap-stability "test_heap.py::test_heap_stability")

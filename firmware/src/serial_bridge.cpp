@@ -338,7 +338,16 @@ bool bridge_attach()
 void bridge_detach()
 {
     s_bridge_attached.store(false, std::memory_order_release);
-#if !CONFIG_APP_RPI_HISTORY_ENABLE
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    /* A producer that passed the attachment check before the store can still
+     * commit here: let it finish, then discard everything queued for the old
+     * console. History still captures bytes received while detached; the next
+     * attach snapshots them before starting a fresh forward stream. */
+    xSemaphoreTake(s_forward_mutex, portMAX_DELAY);
+    s_forward.head = 0;
+    s_forward.tail = 0;
+    xSemaphoreGive(s_forward_mutex);
+#else
     uart_driver_delete(static_cast<uart_port_t>(kUartNum));
 #endif
 }
