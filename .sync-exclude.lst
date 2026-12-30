@@ -1,0 +1,16 @@
+# Local ESP-IDF settings can contain the Wi-Fi PSK and bootstrap key.
+# Do not broaden these to sdkconfig.*: the defaults files are source inputs.
+firmware/sdkconfig
+firmware/sdkconfig.old
+
+# Generated trees contain sdkconfig copies and configure, IDF and test logs.
+Testing/
+firmware/build/
+firmware/build-*/
+firmware/test/host/build/
+firmware/test/host/build-*/
+firmware/test/qemu/build/
+firmware/test/qemu/build-*/
+
+# Ephemeral QEMU keys and generated sdkconfig fragments.
+firmware/test/qemu/run/

@@ -70,6 +70,38 @@ cd build && make flash ESPPORT=/dev/ttyUSB0     # program the board
 cd build && make monitor ESPPORT=/dev/ttyUSB0   # UART0
 ```
 
+### Local credentials and Nextcloud
+
+The active `sdkconfig` contains local credentials, including the Wi-Fi PSK. Keep
+it in a private directory outside every synchronised folder by passing ESP-IDF's
+native `SDKCONFIG` override at configure time. From `firmware/`, an existing
+operator configuration can be migrated without printing it:
+
+```sh
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ESP32SerialConsole"
+install -d -m 700 "$CONFIG_DIR"
+install -m 600 sdkconfig "$CONFIG_DIR/sdkconfig"
+cmake -B build -DSDKCONFIG="$CONFIG_DIR/sdkconfig"
+cmake --build build
+```
+
+For a fresh setup, copy `sdkconfig.defaults` instead of `sdkconfig` in the third
+line, then fill in the required local Kconfig settings before configuring. Set
+`CONFIG_DIR` again in a new shell, or pass its absolute path directly. Later
+`cmake --build build` and `make menuconfig` commands reuse the cached external
+path. ESP-IDF handles the override directly; no wrapper or source-tree copy is
+needed.
+
+The repository's top-level `.sync-exclude.lst` also excludes the in-tree
+`sdkconfig`, its backup, generated firmware and test build trees, their logs,
+and the ephemeral QEMU run directory. Its paths are deliberately explicit:
+tracked files such as `sdkconfig.defaults`, `sdkconfig.defaults.qemu` and the
+QEMU test sources remain synchronised. This protects future synchronisation but
+does not remove existing local, server-side or history copies and does not
+rotate an exposed PSK; those remain separate operator actions. Keep the build
+trees excluded because they necessarily contain generated copies of the active
+configuration even when `SDKCONFIG` is external.
+
 The configure step resolves ESP-IDF and its tools, installs what is missing
 under `build/deps/`, fetches the wolfSSH submodule and creates the Python
 environment for the QEMU tests. It reports what it found:
@@ -251,14 +283,14 @@ The cache variables below override the resolution:
 
 ## Accepted exceptions in the source tree
 
-Four things live in the source tree because the tool that owns them requires
-it; all are generated and none is committed:
+Four things can live in the source tree at their tools' default locations; all
+are generated and none is committed:
 
 | Path | Owner |
 | --- | --- |
 | `managed_components/` | the IDF component manager, which has no override for its location |
 | `external/wolfssh/` | git, which materialises submodules only at their recorded path |
-| `sdkconfig`, `sdkconfig.old` | ESP-IDF, which keeps the generated configuration in the project directory |
+| `sdkconfig`, `sdkconfig.old` | ESP-IDF when `SDKCONFIG` is not set; use the external location described above |
 | `test/qemu/build/`, `test/qemu/run/` | the test harness: per-image builds and the ephemeral client key |
 
 ## Documentation
