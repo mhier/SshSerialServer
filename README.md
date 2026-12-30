@@ -21,23 +21,26 @@ KiCad project: `ESP32SerialConsole.kicad_sch` and `ESP32SerialConsole.kicad_pcb`
 
 | Ref | Value | Type | Purpose |
 | --- | --- | --- | --- |
-| J1 | `PROG` | 1x06 pin header | ESP32 programming: 1=+3.3 V, 2=GND, 3=TX0, 4=RX0, 5=IO0 (DTR), 6=EN (RTS). Use a 3.3 V adapter. |
+| J1 | `PROG` | 1x06 pin header | ESP32 programming: 1=GND, 2=EN, 3=NC, 4=TX0, 5=RX0, 6=IO0. Use a 3.3 V adapter with EN on RTS and IO0 on DTR; the board is powered from J2. |
 | J2 | `POWER_IN` | JST-XH 1x04 | Board supply: 1=+5 V, 2=GND, 3=GND, 4=+12 V. The +5 V rail runs the logic; the +12 V rail only feeds the fan. |
-| J3 | `FAN` | Molex KK 1x03 | 3-wire PC fan: GND, switched +12 V, tacho. |
+| J3 | `FAN` | Molex KK 1x03 | 3-wire PC fan: 1=GND, 2=switched +12 V, 3=tacho. |
 | J4 | `RESET` | 1x02 pin header | Manual reset (DNP). |
-| J6 | `RPI_CONSOLE` | JST-XH 1x03 | Pi UART: 1=Pi TX, 2=GND, 3=Pi RX (115200 8N1). |
-| J7 | `RPI_PWR_BTN` | Molex KK 1x02 | Open-collector power-button output (1) and GND (2). |
-| J8 | `RPI_BOOT_SEL` | JST-XH 1x02 | Boot-select strap (1) and GND (2); pulling the strap low asserts BOOT_SEL. |
+| J6 | `RPI_IFACE` | JST-PH 1x05 (2.0 mm) | All Raspberry Pi connections in one connector: 1=power-button output (open collector), 2=BOOT_SEL (330 R series), 3=RPI_TX, 4=GND, 5=RPI_RX. See the wiring below. |
 | J9 | `EXT` | 1x06 pin header | Four ESP32 GPIOs (DNP, not fitted). |
 
 ### Wiring to the Raspberry Pi
 
-* J6: Pi TX (GPIO 14) to pin 1, GND to pin 2, Pi RX (GPIO 15) to pin 3. Enable
-  the serial console on the Pi.
-* J7: across the Pi's power-button input (on a Raspberry Pi 5: the J2 pads,
-  electrically parallel to the onboard button). The Pi side supplies the
-  pull-up.
-* J8: across the Pi's BOOT_SEL pin and GND.
+J6 `RPI_IFACE` carries everything to the Pi (console UART 115200 8N1, power
+button, boot select):
+
+* Pins 3/4/5: console UART. RPI_TX (pin 3) to the Pi TX (GPIO 14), RPI_RX
+  (pin 5) to the Pi RX (GPIO 15), GND (pin 4) to Pi GND. Enable the serial
+  console on the Pi.
+* Pin 1: open-collector power-button output; the Pi side supplies the
+  pull-up. Connect across the Pi's power-button input; on a Raspberry Pi 5
+  that is the J2 pads, electrically parallel to the onboard button.
+* Pin 2: BOOT_SEL, driven through a 330 R series resistor; driving the line
+  low asserts BOOT_SEL (used by the `recovery` and `bootsel` commands).
 
 ### Mounting
 
