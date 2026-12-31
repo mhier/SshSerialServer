@@ -85,7 +85,7 @@ constexpr std::size_t kHistoryBytes = static_cast<std::size_t>(CONFIG_APP_RPI_HI
 constexpr std::size_t kHistoryMaxLine = static_cast<std::size_t>(CONFIG_APP_RPI_HISTORY_MAX_LINE);
 constexpr std::uint32_t kHistoryPollMs = static_cast<std::uint32_t>(CONFIG_APP_RPI_HISTORY_POLL_MS);
 constexpr std::size_t kRpiRxBuffer = static_cast<std::size_t>(CONFIG_APP_RPI_RX_BUFFER);
-/* Bridge forward ring: lock-free SPSC, fixed size (SPEC-010). */
+/* Bridge forward ring: mutex-guarded fixed ring, drop-oldest (SPEC-010). */
 constexpr std::size_t kBridgeRingBytes = 4096;
 
 /* --- Lifecycle (SPEC-008) -------------------------------------------------- */

@@ -133,8 +133,9 @@ host-testable core minimal. Gains are placeholders tuned at hardware bring-up.
 Exactly one component reads UART2 at any time (`REQ-008-08`): the always-on
 `UartReader` task owns RX, appends to the line-oriented history ring (replay
 on `console` entry, `REQ-008-07`) and forwards to an active bridge through a
-mutex-guarded single-producer/single-consumer ring (the mutex covers the
-drop-oldest overflow index updates; hold time is one memcpy). The bridge
+mutex-guarded fixed ring (the mutex covers the drop-oldest overflow index
+updates, the history append and the snapshot, so its hold time covers more
+than one memcpy). The bridge
 therefore never opens a second reader and never flushes UART2.
 
 ### D9 - RPi control: power-cycle sequences in their own task
@@ -288,7 +289,7 @@ entries, not on the task stack, so the stack size is unchanged.
 | fan setting, control state (PI, drive flag) and live state | fan task (control), SSH task (fan commands) | fan task (control), SSH task (status) | small mutex over all three |
 | tacho edge timestamps | tacho poll timer (PCNT, 1 ms) | fan task | lock-free SPSC ring (64 entries) |
 | history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
-| bridge forward ring | uart_reader task | SSH task (console-slot bridge step) | mutex-guarded SPSC ring, fixed 4096 B (one memcpy hold time) |
+| bridge forward ring | uart_reader task | SSH task (console-slot bridge step) | mutex-guarded fixed ring, 4096 B (hold time covers more than one memcpy) |
 | BOOT_SEL runtime state | rpi_control task (sequences), SSH task (`bootsel`, command slot) | SSH task (`bootsel`) | atomic bool mirror; manual changes refused while a sequence is active |
 | host key DER | SSH task (command-slot `hostkey regen`) | SSH task (context creation at connection start) | none needed (same task; context creation and regen never interleave) |
 | OTA state | SSH task (command-slot scp) | SSH task | none needed (only the command slot runs scp, at most one at a time) |
