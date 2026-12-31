@@ -1225,7 +1225,7 @@ void step_closing(Connection &conn, std::uint32_t now)
         release_connection(conn, conn.close_reason);
         return;
     }
-    if (now >= conn.closing_deadline_ms) {
+    if (static_cast<std::int32_t>(now - conn.closing_deadline_ms) >= 0) {
         release_connection(conn, conn.close_reason);
     }
 }
