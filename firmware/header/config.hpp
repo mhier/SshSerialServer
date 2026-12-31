@@ -24,6 +24,8 @@ constexpr std::uint16_t kSshPort = static_cast<std::uint16_t>(CONFIG_APP_SSH_POR
 constexpr const char *kSshUser = CONFIG_APP_SSH_USER;
 constexpr const char *kSeedKeys = CONFIG_APP_SSH_ROOT_KEY;
 constexpr std::size_t kCmdMaxLen = static_cast<std::size_t>(CONFIG_APP_SSH_CMD_MAX_LEN);
+constexpr std::uint32_t kSshSourceConnectionWindowMs =
+    static_cast<std::uint32_t>(CONFIG_APP_SSH_SOURCE_CONNECTION_WINDOW_MS);
 
 /* --- Keyring (SPEC-005) ----------------------------------------------------- */
 constexpr const char *kKeyringNamespace = CONFIG_APP_NVS_KEYRING_NAMESPACE;

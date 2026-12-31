@@ -213,8 +213,12 @@ same-task hooks:
   run on the peer address (`source_handshake_count()`,
   `source_rate_allowed()`): at most `kMaxPreauthConnectionsPerSource = 2`
   entries of one source may be in `Handshake`, and at most
-  `kMaxSourceConnectionsPerWindow = 4` connections per one-second window are
-  admitted from one source. The rate table holds 16 recent sources; a new
+  `kMaxSourceConnectionsPerWindow = 4` connections per source connection
+  window (`CONFIG_APP_SSH_SOURCE_CONNECTION_WINDOW_MS`, default 1000 ms) are
+  admitted from one source. QEMU test builds raise the window to 5000 ms in
+  `sdkconfig.defaults.qemu` so a CPU-starved guest completes the admission
+  burst before the window expires; the hardware default stays 1 s. The rate
+  table holds 16 recent sources; a new
   source uses a free slot, or evicts the least recently seen entry when all
   slots are used (`find_source_rate()`, `find_free_source_rate()`,
   `find_oldest_source_rate()`). A completed handshake (shell, exec or scp)

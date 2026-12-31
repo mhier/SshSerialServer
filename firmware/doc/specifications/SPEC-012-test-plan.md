@@ -134,8 +134,9 @@ device keeps serving, `REQ-003-04`).
   cases run with `QEMU_USE_PREBUILT=1` and do not write shared artefacts.
   `qemu-12-reconnect-rate-limit` and `qemu-12-source-admission-per-source`
   are marked `RUN_SERIAL` because their admission checks measure wall-clock
-  rates against the one-second source connection window, which a parallel
-  run would skew.
+  rates against the configured source connection window (5000 ms in the
+  QEMU images; the hardware default is 1000 ms), which a parallel run would
+  skew.
 - The interpreter is the managed one: `<build>/deps/pyvenv` with the pinned
   `pytest==9.2.0` (`SPEC-001-10` step 8). `-DFW_PYTEST_EXECUTABLE=...` replaces
   it, which is the escape hatch when no virtual environment can be created. A
@@ -167,6 +168,11 @@ device keeps serving, `REQ-003-04`).
 
 ### Images and helpers
 
+- All QEMU images override the source connection rate window to 5000 ms
+  (`CONFIG_APP_SSH_SOURCE_CONNECTION_WINDOW_MS` in
+  `sdkconfig.defaults.qemu`) for CPU-load stability; the hardware default
+  stays 1000 ms. The two rate-limit tests derive their wait from this
+  configured value.
 - v1 = default build (`sdkconfig.defaults`).
 - v1norollback = default build with
   `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=n`; the base flash image for the

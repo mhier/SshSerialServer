@@ -52,6 +52,17 @@ menu "ESP32SerialConsole application"
         idle timeout still applies. The default leaves ample time for RSA
         verification on the ESP32.
 
+  config APP_SSH_SOURCE_CONNECTION_WINDOW_MS
+    int "Per-source connection rate window (ms)"
+    default 1000
+    range 100 600000
+    help
+        Window over which one source may open at most four connections; a
+        further connection in the same window is refused with "source
+        connection rate limit". The hardware default stays 1000 ms; QEMU test
+        builds raise it to 5000 ms (sdkconfig.defaults.qemu) so a CPU-starved
+        guest completes the admission burst before the window expires.
+
   config APP_SSH_ROOT_KEY
     string "Bootstrap authorized_keys seed"
     default ""

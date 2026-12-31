@@ -28,10 +28,20 @@ CONSOLE_REFUSED = "console session already active; use 'console kill' to termina
 HOST_KEY_RE = re.compile(r"Server host key: \S+ (SHA256:[A-Za-z0-9+/=]+)")
 # RFC 4253 SSH_MSG_IGNORE with an empty string and six zero padding bytes.
 SSH_MSG_IGNORE_PACKET = bytes.fromhex("0000000c060200000000000000000000")
-# The source connection rate window is one second. A slow host can stretch a
-# burst past it, so the burst is retried after waiting the window out.
+# QEMU test images override the production 1 s source connection window to
+# 5 s (sdkconfig.defaults.qemu) for CPU-load stability. Derive the pause from
+# the configured value so the test follows the image it runs against.
+def _qemu_source_window_s() -> float:
+    path = Path(__file__).resolve().parents[2] / "sdkconfig.defaults.qemu"
+    match = re.search(r"^CONFIG_APP_SSH_SOURCE_CONNECTION_WINDOW_MS=(\d+)$",
+                      path.read_text(encoding="utf-8"), re.MULTILINE)
+    assert match, f"source connection window missing from {path}"
+    return int(match.group(1)) / 1000.0
+
+
+RATE_WINDOW_S = _qemu_source_window_s()
 RATE_BURST_ATTEMPTS = 3
-RATE_WINDOW_PAUSE_S = 1.2
+RATE_WINDOW_PAUSE_S = RATE_WINDOW_S + 0.2
 
 
 def fingerprint_of(key: Path) -> str:
@@ -1122,9 +1132,10 @@ def test_preauth_reconnect_rate_limit(qemu, client_key):
             raw.pop().close()
 
     try:
-        # The rate window is one second; a slow host can stretch the burst
-        # past it, so a burst whose probe is admitted is released and retried
-        # after the window. Refusal coverage stays mandatory.
+        # The QEMU image uses the configured source connection window (5 s);
+        # a slow host can still stretch the burst past it, so a burst whose
+        # probe is admitted is released and retried after the window. Refusal
+        # coverage stays mandatory.
         refused = False
         for attempt in range(1, RATE_BURST_ATTEMPTS + 1):
             attempt_mark = dev.log_mark()
@@ -1163,21 +1174,24 @@ def test_preauth_reconnect_rate_limit(qemu, client_key):
 
             # The probe was admitted because the burst outran the window:
             # release every connection of this attempt and wait the window
-            # out before retrying.
+            # out before retrying. The admitted probe adds a fifth accepted
+            # connection, so all five close.
             close_raw()
             dev.wait_for_log(attempt_mark, r"session closed \(", count=5,
                              timeout=20)
             if attempt < RATE_BURST_ATTEMPTS:
                 time.sleep(RATE_WINDOW_PAUSE_S)
         assert refused, (
-            f"reconnect churn was not refused within the one-second "
-            f"connection-rate window in {RATE_BURST_ATTEMPTS} attempts; "
-            f"the probe was admitted each time")
+            f"reconnect churn was not refused within the configured "
+            f"{RATE_WINDOW_S:g}-second connection-rate window in "
+            f"{RATE_BURST_ATTEMPTS} attempts; the probe was admitted each time")
 
         # Release the connections the refused attempt left open and let the
-        # window expire, so the next normal session is admitted.
+        # window expire, so the next normal session is admitted. The refused
+        # probe logged no session closed: the four closes are the initial two
+        # accepted connections and the two churn connections.
         close_raw()
-        dev.wait_for_log(attempt_mark, r"session closed \(", count=5,
+        dev.wait_for_log(attempt_mark, r"session closed \(", count=4,
                          timeout=20)
         time.sleep(RATE_WINDOW_PAUSE_S)
         status = ssh_run(client_key, dev.port, "status")
@@ -1208,10 +1222,11 @@ def test_source_admission_per_source(multi_source_qemu, client_key):  # noqa: AR
             raw.pop().close()
 
     try:
-        # Rate limit: fill the main source's one-second window, confirm the
-        # refusal, then show the second source is admitted independently. A
-        # slow host can stretch the burst past the window, so a burst whose
-        # probe is admitted is released and retried after the window.
+        # Rate limit: fill the main source's configured window (5 s in QEMU),
+        # confirm the refusal, then show the second source is admitted
+        # independently. A slow host can still stretch the burst past it, so
+        # a burst whose probe is admitted is released and retried after the
+        # window.
         refused = False
         for attempt in range(1, RATE_BURST_ATTEMPTS + 1):
             attempt_mark = dev.log_mark()
@@ -1246,16 +1261,17 @@ def test_source_admission_per_source(multi_source_qemu, client_key):  # noqa: AR
 
             # The probe was admitted because the burst outran the window:
             # release every connection of this attempt and wait the window
-            # out before retrying.
+            # out before retrying. The admitted probe adds a fifth accepted
+            # connection, so all five close.
             close_raw()
             dev.wait_for_log(attempt_mark, r"session closed \(", count=5,
                              timeout=20)
             if attempt < RATE_BURST_ATTEMPTS:
                 time.sleep(RATE_WINDOW_PAUSE_S)
         assert refused, (
-            f"main-source burst was not refused within the one-second "
-            f"connection-rate window in {RATE_BURST_ATTEMPTS} attempts; "
-            f"the probe was admitted each time")
+            f"main-source burst was not refused within the configured "
+            f"{RATE_WINDOW_S:g}-second connection-rate window in "
+            f"{RATE_BURST_ATTEMPTS} attempts; the probe was admitted each time")
 
         alt_mark = dev.log_mark()
         raw.append(socket.create_connection((alt_host, alt_port), timeout=10))

@@ -58,7 +58,6 @@ constexpr std::uint32_t kTaskStackBytes = 8192;
 constexpr std::size_t kMaxConnections = 4;
 constexpr std::size_t kMaxPreauthConnectionsPerSource = 2;
 constexpr std::size_t kMaxSourceConnectionsPerWindow = 4;
-constexpr std::uint32_t kSourceConnectionWindowMs = 1000;
 
 /* The event loop's select timeout: 1 s while the table is empty (accept
  * cadence, REQ-010-05), 10 ms while any connection is used (paces the bridge
@@ -706,7 +705,8 @@ bool source_rate_allowed(std::uint32_t address, std::uint32_t now)
         record->used = true;
         record->address = address;
         record->window_started_ms = now;
-    } else if (now - record->window_started_ms >= kSourceConnectionWindowMs) {
+    } else if (now - record->window_started_ms >=
+               config::kSshSourceConnectionWindowMs) {
         record->window_started_ms = now;
         record->connections = 0;
     }

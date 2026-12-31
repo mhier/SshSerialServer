@@ -151,7 +151,9 @@ to it in `components/` (`SPEC-001-03`).
 - network: backend choice, Wi-Fi SSID/PSK, hostname;
 - SSH: port (22), username (`console`), `CONFIG_APP_SSH_ROOT_KEY`
   (non-empty enforced at build time), `CONFIG_APP_SSH_CMD_MAX_LEN` (default
-  1024; sized for a full RSA-4096 `authorized_keys` line, `REQ-005-07`);
+  1024; sized for a full RSA-4096 `authorized_keys` line, `REQ-005-07`),
+  `CONFIG_APP_SSH_SOURCE_CONNECTION_WINDOW_MS` (default 1000 ms, range 100 to
+  600000; per-source connection rate window);
 - board I/O: fan PWM/tacho GPIO + frequency + duty-bit resolution
   (`CONFIG_APP_FAN_PWM_DUTY_BITS`, default 10) + mode/duty/RPM defaults
   (**first boot: open loop at 50 % duty** (`CONFIG_APP_FAN_DEFAULT_MODE=open`,
@@ -209,8 +211,10 @@ off.
 
 `sdkconfig.defaults.qemu` (test builds only) sets:
 `CONFIG_APP_NET_BACKEND_QEMU_ETH=y`, `CONFIG_ETH_USE_OPENETH=y`,
-`CONFIG_APP_FAN_ENABLE=n`, and - only for the rollback test image -
-`CONFIG_APP_MARK_VALID_DISABLE=y`.
+`CONFIG_APP_FAN_ENABLE=n`, `CONFIG_APP_SSH_SOURCE_CONNECTION_WINDOW_MS=5000`
+(the source connection rate window is raised from the 1000 ms hardware
+default for CPU-load stability in the emulated guest), and - only for the
+rollback test image - `CONFIG_APP_MARK_VALID_DISABLE=y`.
 
 ## SPEC-001-08 - Build hygiene and reproducibility (REQ-011-08)
 
