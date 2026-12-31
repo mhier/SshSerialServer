@@ -16,9 +16,9 @@
 
 /* Value type into the static sequence slot (no heap). The handle is an
  * opaque token: the command-slot connection entry stores it and the SSH event
- * loop polls done()/timed_out() on its 10 ms tick (REQ-007-04, SPEC-006). The
- * flags are atomic mirrors of the sequence state: written by the RPi task,
- * read by the SSH task without a barrier. */
+ * loop polls done()/timed_out()/gpio_failed() on its 10 ms tick (REQ-007-04,
+ * SPEC-006). The flags are atomic mirrors of the sequence state: written by
+ * the RPi task, read by the SSH task without a barrier. */
 class SequenceHandle {
 public:
     /* True once the sequence finished (GPIOs back at safe states). */
@@ -26,6 +26,10 @@ public:
     /* True once the sequence exceeded its bounded maximum duration and was
      * force-stopped. */
     bool timed_out() const;
+    /* True when any GPIO write of the sequence failed (including the safe
+     * states on timeout); the first failure stays latched until the next
+     * sequence starts. The sequence still runs to completion. */
+    bool gpio_failed() const;
 
     SequenceHandle() = default;
 

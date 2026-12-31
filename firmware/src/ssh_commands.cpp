@@ -541,6 +541,13 @@ CommandOutcome ssh_commands_step(CommandState &state, util::SshChannel &ch)
     state.waiting_sequence = false;
     if (state.sequence.timed_out()) {
         err_out(ch, "power sequence timed out");
+        if (state.sequence.gpio_failed()) {
+            err_out(ch, "power sequence GPIO drive failed");
+        }
+        return finished(1);
+    }
+    if (state.sequence.gpio_failed()) {
+        err_out(ch, "power sequence GPIO drive failed");
         return finished(1);
     }
     out(ch, "%s sequence completed (hard-off %u ms, off-wait %u ms, on-press %u ms)",

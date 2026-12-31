@@ -54,17 +54,20 @@ reset releases the line (`REQ-007-01`, `REQ-007-08`).
   runtime-only mirror (`false` = released; also `false` after init);
   lock-free read, safe from the SSH task, including while a sequence drives
   the line.
-- `SequenceHandle`: `bool done()`, `bool timed_out()` - atomic mirrors of the
-  sequence state (written by the RPi task, read by the SSH task without a
-  barrier). The command-slot connection entry stores the handle in its
-  `CommandState`; the SSH event loop's 10 ms tick calls
+- `SequenceHandle`: `bool done()`, `bool timed_out()`, `bool gpio_failed()` -
+  atomic mirrors of the sequence state (written by the RPi task, read by the
+  SSH task without a barrier). The command-slot connection entry stores the
+  handle in its `CommandState`; the SSH event loop's 10 ms tick calls
   `ssh_commands_step()`, which polls the handle and checks that the channel is
   closed (`is_closed()`, not the half-close `is_eof()`) without blocking the
   task (`REQ-007-04`, `SPEC-006`, `SPEC-007`). A half-closed channel still
   receives the reply; only a closed channel or a dead connection lets the
   sequence run in the background. The
   command's reply is sent only after the sequence completes; the event loop
-  feeds the watchdog.
+  feeds the watchdog. A sequence whose GPIO writes failed completes with a
+  non-zero exit status and a `power sequence GPIO drive failed` error line
+  instead of the completion line; the timeout reply keeps its message and
+  adds the failure line when the safe-state writes failed too.
 
 User contract: no exceptions; handles are value types into a static slot.
 `rpi_boot_sel_set` is synchronous and bounded (one GPIO write and at most
@@ -130,11 +133,15 @@ on/off`) on UART0 (`REQ-007-04`).
 
 - `void rpi_seq_step(rpi_seq::State &, std::uint32_t now_ms, GpioSink &)` -
   the pure step function (host-tested); `GpioSink` exposes the two lines
-  (`set_pwr(bool)`, `set_boot_sel(bool)`) so tests run without hardware.
+  (`bool set_pwr(bool)`, `bool set_boot_sel(bool)`) so tests run without
+  hardware. A false result is latched as the sequence's first GPIO failure in
+  `State::gpio_failed`; the sequence still runs to completion and drives the
+  safe states.
 - `GpioSink::set_boot_sel(bool)` is the single write path for the line (both
   sequences and manual control): it drives the GPIO, updates the runtime
   mirror and logs the timestamped `boot_sel on/off` transition when the
-  commanded state changes.
+  commanded state changes. `set_pwr()` probes `gpio_set_level()` and logs a
+  failure instead of the transition.
 
 ## Private function description
 
@@ -181,7 +188,8 @@ on/off`) on UART0 (`REQ-007-04`).
   (hold/wait/settle boundaries, ordering, single-sequence guard); a sequence
   start overrides a previously asserted/released manual BOOT_SEL state
   (`restart` releases, `recovery` asserts and then releases)
-  (`REQ-007-02/03/04/08`).
+  (`REQ-007-02/03/04/08`); GPIO write failures are latched per sequence and
+  cleared by the next start, while phases and safe states continue.
 - QEMU: the GPIO matrix is not emulated; QEMU-12 exercises the command path
   (`bootsel` succeeds and reports the state) and the sequence waiting and
   parallel-bridge behaviour with shortened QEMU timings (`REQ-003-05`,

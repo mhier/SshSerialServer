@@ -49,6 +49,7 @@ bool s_ready = false;
  * the RPi task reads it after. */
 std::atomic<bool> s_active{false};
 std::atomic<bool> s_timed_out{false};
+std::atomic<bool> s_gpio_failed{false};
 
 /* Runtime-only mirror of the commanded BOOT_SEL level (REQ-007-08): written
  * by both tasks (manual control from the SSH task, sequences from the RPi
@@ -101,11 +102,17 @@ std::uint32_t timeout_ms()
  * high, asserted = low. */
 class GpioSinkImpl : public rpi_seq::GpioSink {
 public:
-    void set_pwr(bool pressed) override
+    bool set_pwr(bool pressed) override
     {
-        gpio_set_level(static_cast<gpio_num_t>(config::kRpiPwrGpio), pressed ? 1 : 0);
+        const esp_err_t err =
+            gpio_set_level(static_cast<gpio_num_t>(config::kRpiPwrGpio), pressed ? 1 : 0);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "pwr drive failed: %s", esp_err_to_name(err));
+            return false;
+        }
         ESP_LOGI(TAG, "t=%u ms: pwr %s", static_cast<unsigned>(now_ms()),
                  pressed ? "press" : "release");
+        return true;
     }
     /* Single write path for BOOT_SEL (sequences and manual control, SPEC-009):
      * drives the GPIO, updates the runtime mirror and logs the timestamped
@@ -162,13 +169,15 @@ void task_loop(void *)
             const std::uint32_t now = now_ms();
             if (now - s_slot.start_ms > limit) {
                 /* Bounded wait: force the GPIOs to the safe states. */
-                s_gpio.set_pwr(false);
-                s_gpio.set_boot_sel(false);
+                rpi_seq::latch_gpio_result(s_slot.state, s_gpio.set_pwr(false));
+                rpi_seq::latch_gpio_result(s_slot.state, s_gpio.set_boot_sel(false));
                 s_slot.state.active = false;
                 s_slot.state.phase = rpi_seq::Phase::Done;
+                s_gpio_failed.store(s_slot.state.gpio_failed, std::memory_order_release);
                 s_timed_out.store(true, std::memory_order_release);
-                ESP_LOGE(TAG, "sequence timed out after %u ms; GPIOs at safe states",
-                         static_cast<unsigned>(now - s_slot.start_ms));
+                ESP_LOGE(TAG, "sequence timed out after %u ms; GPIOs at safe states%s",
+                         static_cast<unsigned>(now - s_slot.start_ms),
+                         s_slot.state.gpio_failed ? " (GPIO drive failed)" : "");
                 break;
             }
             rpi_seq::step(s_slot.state, now, timing(), s_gpio);
@@ -182,6 +191,7 @@ void task_loop(void *)
             vTaskDelay(pdMS_TO_TICKS(kStepMs));
         }
 
+        s_gpio_failed.store(s_slot.state.gpio_failed, std::memory_order_release);
         s_active.store(false, std::memory_order_release);
         esp_task_wdt_delete(nullptr);
         ESP_LOGI(TAG, "sequence finished");
@@ -198,6 +208,11 @@ bool SequenceHandle::done() const
 bool SequenceHandle::timed_out() const
 {
     return s_timed_out.load(std::memory_order_acquire);
+}
+
+bool SequenceHandle::gpio_failed() const
+{
+    return s_gpio_failed.load(std::memory_order_acquire);
 }
 
 esp_err_t rpi_control_init()
@@ -272,10 +287,12 @@ std::optional<SequenceHandle> rpi_restart()
         return std::nullopt; /* control missing, or only one sequence at a time */
     }
     s_timed_out.store(false, std::memory_order_relaxed);
+    s_gpio_failed.store(false, std::memory_order_relaxed);
     s_slot.start_ms = now_ms();
     if (!rpi_seq::start(s_slot.state, rpi_seq::Kind::Restart, s_slot.start_ms, s_gpio)) {
         return std::nullopt;
     }
+    s_gpio_failed.store(s_slot.state.gpio_failed, std::memory_order_release);
     s_active.store(true, std::memory_order_release);
     xTaskNotifyGive(s_task);
     return SequenceHandle(0);
@@ -287,10 +304,12 @@ std::optional<SequenceHandle> rpi_recovery()
         return std::nullopt; /* control missing, or only one sequence at a time */
     }
     s_timed_out.store(false, std::memory_order_relaxed);
+    s_gpio_failed.store(false, std::memory_order_relaxed);
     s_slot.start_ms = now_ms();
     if (!rpi_seq::start(s_slot.state, rpi_seq::Kind::Recovery, s_slot.start_ms, s_gpio)) {
         return std::nullopt;
     }
+    s_gpio_failed.store(s_slot.state.gpio_failed, std::memory_order_release);
     s_active.store(true, std::memory_order_release);
     xTaskNotifyGive(s_task);
     return SequenceHandle(0);

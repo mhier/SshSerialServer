@@ -38,11 +38,13 @@ struct Timing {
 class GpioSink {
 public:
     virtual ~GpioSink() = default;
-    /* true = button pressed (drive high; the board supplies the pull-up). */
-    virtual void set_pwr(bool pressed) = 0;
+    /* true = button pressed (drive high; the board supplies the pull-up);
+     * false when the line could not be driven (the implementing sink logs
+     * the failure). */
+    virtual bool set_pwr(bool pressed) = 0;
     /* true = BOOT_SEL asserted (drive low; idle is driven high); false when
-     * the line could not be driven (the implementing sink logs the failure;
-     * the state machine ignores the result). */
+     * the line could not be driven (the implementing sink logs the
+     * failure). */
     virtual bool set_boot_sel(bool asserted) = 0;
 };
 
@@ -51,11 +53,21 @@ struct State {
     Phase phase = Phase::Idle;
     std::uint32_t phase_start_ms = 0;
     bool active = false;
+    bool gpio_failed = false; /* first drive failure latched until restart */
 };
 
 inline bool is_active(const State &s)
 {
     return s.active;
+}
+
+/* Latch a sink result: the first failure sticks for the rest of this
+ * sequence; later successful writes do not clear it. */
+inline void latch_gpio_result(State &s, bool ok)
+{
+    if (!ok) {
+        s.gpio_failed = true;
+    }
 }
 
 /* Start a sequence. Returns false when one is already running (the
@@ -71,10 +83,11 @@ inline bool start(State &s, Kind kind, std::uint32_t now_ms, GpioSink &sink)
     s.phase = Phase::HardOffHold;
     s.phase_start_ms = now_ms;
     s.active = true;
+    s.gpio_failed = false;
     /* 1. ensure the BOOT_SEL state for this sequence ... */
-    sink.set_boot_sel(kind == Kind::Recovery);
+    latch_gpio_result(s, sink.set_boot_sel(kind == Kind::Recovery));
     /* ... then press the power button for the hard power-off hold. */
-    sink.set_pwr(true);
+    latch_gpio_result(s, sink.set_pwr(true));
     return true;
 }
 
@@ -94,19 +107,19 @@ inline void step(State &s, std::uint32_t now_ms, const Timing &t, GpioSink &sink
     switch (s.phase) {
     case Phase::HardOffHold:
         if (elapsed >= t.hard_off_hold_ms) {
-            sink.set_pwr(false); /* release; the rails drop */
+            latch_gpio_result(s, sink.set_pwr(false)); /* release; the rails drop */
             advance(Phase::OffWait);
         }
         break;
     case Phase::OffWait:
         if (elapsed >= t.off_wait_ms) {
-            sink.set_pwr(true); /* the power-on press */
+            latch_gpio_result(s, sink.set_pwr(true)); /* the power-on press */
             advance(Phase::OnPressHold);
         }
         break;
     case Phase::OnPressHold:
         if (elapsed >= t.on_press_ms) {
-            sink.set_pwr(false); /* release the power button */
+            latch_gpio_result(s, sink.set_pwr(false)); /* release the power button */
             advance(s.kind == Kind::Recovery ? Phase::BootSelHold : Phase::Settle);
         }
         break;
@@ -118,7 +131,8 @@ inline void step(State &s, std::uint32_t now_ms, const Timing &t, GpioSink &sink
         break;
     case Phase::BootSelHold:
         if (elapsed >= t.boot_sel_hold_ms) {
-            sink.set_boot_sel(false); /* release BOOT_SEL after the power release */
+            /* release BOOT_SEL after the power release */
+            latch_gpio_result(s, sink.set_boot_sel(false));
             advance(Phase::Done);
             s.active = false;
         }

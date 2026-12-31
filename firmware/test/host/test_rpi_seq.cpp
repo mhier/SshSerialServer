@@ -16,10 +16,20 @@ struct Event {
 
 class RecordingSink : public rpi_seq::GpioSink {
 public:
-    void set_pwr(bool pressed) override { events_.push_back({time_ms, 'p', pressed}); }
-    bool set_boot_sel(bool asserted) override { events_.push_back({time_ms, 'b', asserted}); return true; }
+    bool set_pwr(bool pressed) override
+    {
+        events_.push_back({time_ms, 'p', pressed});
+        return !fail_pwr;
+    }
+    bool set_boot_sel(bool asserted) override
+    {
+        events_.push_back({time_ms, 'b', asserted});
+        return !fail_boot_sel;
+    }
     const std::vector<Event> &events() const { return events_; }
     std::uint32_t time_ms = 0;
+    bool fail_pwr = false;
+    bool fail_boot_sel = false;
 
 private:
     std::vector<Event> events_;
@@ -198,6 +208,96 @@ TEST_CASE("rpi_seq: recovery overrides a previously released manual BOOT_SEL",
     const auto &all = sink.events();
     REQUIRE(all.back().line == 'b');
     REQUIRE_FALSE(all.back().level);
+}
+
+TEST_CASE("rpi_seq: latches a start GPIO failure and still runs to completion",
+          "[REQ-007-04]")
+{
+    RecordingSink sink;
+    sink.fail_boot_sel = true;
+    rpi_seq::State s;
+    std::uint32_t now = 0;
+
+    REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Recovery, now, sink));
+    REQUIRE(s.gpio_failed);
+    REQUIRE(rpi_seq::is_active(s));
+
+    /* Later successful writes do not clear the latched failure. */
+    sink.fail_boot_sel = false;
+    run_to_completion(s, sink, now);
+    REQUIRE_FALSE(rpi_seq::is_active(s));
+    REQUIRE(s.phase == rpi_seq::Phase::Done);
+    REQUIRE(s.gpio_failed);
+    /* The sequence still drove the final safe BOOT_SEL release. */
+    REQUIRE(sink.events().back().line == 'b');
+    REQUIRE_FALSE(sink.events().back().level);
+}
+
+TEST_CASE("rpi_seq: latches a power GPIO failure and continues the phases",
+          "[REQ-007-04]")
+{
+    RecordingSink sink;
+    rpi_seq::State s;
+    std::uint32_t now = 0;
+
+    REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Restart, now, sink));
+    REQUIRE_FALSE(s.gpio_failed);
+
+    sink.fail_pwr = true;
+    sink.time_ms = now + 6000;
+    rpi_seq::step(s, now + 6000, kTiming, sink);
+    REQUIRE(s.gpio_failed);
+    REQUIRE(s.phase == rpi_seq::Phase::OffWait);
+
+    sink.fail_pwr = false;
+    now += 6000;
+    run_to_completion(s, sink, now);
+    REQUIRE_FALSE(rpi_seq::is_active(s));
+    REQUIRE(s.phase == rpi_seq::Phase::Done);
+    REQUIRE(s.gpio_failed);
+}
+
+TEST_CASE("rpi_seq: latches a BOOT_SEL release failure at the end of recovery",
+          "[REQ-007-03][REQ-007-04]")
+{
+    RecordingSink sink;
+    rpi_seq::State s;
+    std::uint32_t now = 0;
+
+    REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Recovery, now, sink));
+    sink.time_ms = 6000;
+    rpi_seq::step(s, 6000, kTiming, sink);
+    REQUIRE(s.phase == rpi_seq::Phase::OffWait);
+    sink.time_ms = 8000;
+    rpi_seq::step(s, 8000, kTiming, sink);
+    REQUIRE(s.phase == rpi_seq::Phase::OnPressHold);
+    sink.time_ms = 8400;
+    rpi_seq::step(s, 8400, kTiming, sink);
+    REQUIRE(s.phase == rpi_seq::Phase::BootSelHold);
+    REQUIRE_FALSE(s.gpio_failed);
+
+    sink.fail_boot_sel = true;
+    sink.time_ms = 9400;
+    rpi_seq::step(s, 9400, kTiming, sink);
+    REQUIRE_FALSE(rpi_seq::is_active(s));
+    REQUIRE(s.phase == rpi_seq::Phase::Done);
+    REQUIRE(s.gpio_failed);
+}
+
+TEST_CASE("rpi_seq: a new start clears the latched GPIO failure", "[REQ-007-04]")
+{
+    RecordingSink sink;
+    sink.fail_pwr = true;
+    rpi_seq::State s;
+    std::uint32_t now = 0;
+
+    REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Restart, now, sink));
+    REQUIRE(s.gpio_failed);
+    sink.fail_pwr = false;
+    run_to_completion(s, sink, now);
+
+    REQUIRE(rpi_seq::start(s, rpi_seq::Kind::Restart, now, sink));
+    REQUIRE_FALSE(s.gpio_failed);
 }
 
 TEST_CASE("rpi_seq: step is a no-op while idle", "[REQ-007-04]")
