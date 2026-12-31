@@ -45,7 +45,13 @@ struct FanLiveState {
 
 /* Load the persisted setting (invalid/unreadable -> defaults + log, never
  * blocks boot), drive the GPIO to the safe state (duty 0) and start the task
- * only when CONFIG_APP_FAN_ENABLE=y. Boot step 5 (REQ-002-01). */
+ * only when CONFIG_APP_FAN_ENABLE=y. Boot step 6 (REQ-002-01). Module
+ * readiness is published atomically with release ordering only after the
+ * setting is loaded and published and the task exists; every public entry
+ * point acquire-checks it before touching the mutex or guarded state. Before
+ * readiness, fan_setting()/fan_live_state() return safe default snapshots
+ * (open loop, source default, state off) and the setters and drive calls
+ * report "fan control unavailable". */
 esp_err_t fan_init();
 
 FanSetting fan_setting();

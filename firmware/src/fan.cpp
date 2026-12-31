@@ -70,6 +70,13 @@ fan_core::Config s_cfg = {};
 bool s_drive_enabled = false;
 bool s_hw_ok = false;
 
+/* Module readiness (CR-04): published with release ordering at the end of
+ * fan_init() after the setting is loaded and published and the task exists;
+ * every public entry point acquire-loads it before touching s_mutex or the
+ * guarded state, so a command racing boot step 6 before fan_init() completes
+ * gets a safe unavailable result or default snapshot (SPEC-011). */
+std::atomic<bool> s_ready{false};
+
 /* Tacho edge ring: the PCNT poll timer is the single producer and records
  * edge timestamps; the fan task is the single consumer and feeds the period
  * estimator. 64 entries cover ~190 ms at the maximum 5000 RPM edge rate, so
@@ -118,6 +125,33 @@ void give_persist_lock()
 fan_core::Mode setting_mode()
 {
     return s_setting.mode == FanMode::Closed ? fan_core::Mode::Closed : fan_core::Mode::Open;
+}
+
+bool fan_is_ready()
+{
+    return s_ready.load(std::memory_order_acquire);
+}
+
+void publish_ready()
+{
+    s_ready.store(true, std::memory_order_release);
+}
+
+/* Safe snapshots returned while the module is not ready or the mutex is
+ * unavailable (CR-04): no live drive, default setting source. */
+FanSetting default_setting_snapshot()
+{
+    FanSetting s = {};
+    s.mode = FanMode::Open;
+    s.source = FanSettingSource::Default;
+    return s;
+}
+
+FanLiveState default_live_snapshot()
+{
+    FanLiveState s = {};
+    s.state = FanDriveState::Off;
+    return s;
 }
 
 /* --- Hardware (REQ-009-01/02) ---------------------------------------------- */
@@ -328,53 +362,73 @@ bool decode_record(const std::uint8_t *in, std::size_t len, FanSetting &out)
     return true;
 }
 
-void load_setting()
+/* Load the persisted setting into a local value and publish it under s_mutex
+ * (CR-04): fan_init() calls this before publishing readiness, and the lock
+ * protects the setting load/publication like any other update. */
+bool load_setting()
 {
+    FanSetting loaded = {};
+    bool from_nvs = false;
     nvs_handle_t handle = 0;
-    if (nvs_open(config::kFanNamespace, NVS_READONLY, &handle) == ESP_OK) {
+    const bool nvs_opened = nvs_open(config::kFanNamespace, NVS_READONLY, &handle) == ESP_OK;
+    if (nvs_opened) {
         std::uint8_t buf[fan_core::kSettingRecordSize];
         std::size_t len = sizeof(buf);
-        if (nvs_get_blob(handle, kRecordName, buf, &len) == ESP_OK && decode_record(buf, len, s_setting)) {
-            ESP_LOGI(TAG, "loaded fan setting: %s duty %u%% / setpoint %d RPM (nvs)",
-                     s_setting.mode == FanMode::Closed ? "closed" : "open",
-                     static_cast<unsigned>(s_setting.duty_pct),
-                     static_cast<int>(s_setting.setpoint_rpm));
-            nvs_close(handle);
-            return;
+        if (nvs_get_blob(handle, kRecordName, buf, &len) == ESP_OK &&
+            decode_record(buf, len, loaded)) {
+            from_nvs = true;
         }
         nvs_close(handle);
-        ESP_LOGW(TAG, "fan setting record invalid or out of range; using defaults");
     }
 
-    /* Defaults (first boot): open loop at CONFIG_APP_FAN_DEFAULT_DUTY_PCT
-     * percent (REQ-009, 2026-12-12 decision); closed-loop default setpoint.
-     * Both are clamped into the configured operating band, so an inconsistent
-     * Kconfig combination still yields a setting the setters accept. */
-    const fan_core::SettingBounds bounds = active_setting_bounds();
-    int duty = config::kFanDefaultDutyPct;
-    if (duty < bounds.duty_min) {
-        duty = bounds.duty_min;
+    if (from_nvs) {
+        ESP_LOGI(TAG, "loaded fan setting: %s duty %u%% / setpoint %d RPM (nvs)",
+                 loaded.mode == FanMode::Closed ? "closed" : "open",
+                 static_cast<unsigned>(loaded.duty_pct),
+                 static_cast<int>(loaded.setpoint_rpm));
+    } else {
+        if (nvs_opened) {
+            ESP_LOGW(TAG, "fan setting record invalid or out of range; using defaults");
+        }
+
+        /* Defaults (first boot): open loop at CONFIG_APP_FAN_DEFAULT_DUTY_PCT
+         * percent (REQ-009, 2026-12-12 decision); closed-loop default setpoint.
+         * Both are clamped into the configured operating band, so an
+         * inconsistent Kconfig combination still yields a setting the setters
+         * accept. */
+        const fan_core::SettingBounds bounds = active_setting_bounds();
+        int duty = config::kFanDefaultDutyPct;
+        if (duty < bounds.duty_min) {
+            duty = bounds.duty_min;
+        }
+        if (duty > bounds.duty_max) {
+            duty = bounds.duty_max;
+        }
+        std::int32_t setpoint = config::kFanDefaultSetpointRpm;
+        if (setpoint < bounds.rpm_min) {
+            setpoint = bounds.rpm_min;
+        }
+        if (setpoint > bounds.rpm_max) {
+            setpoint = bounds.rpm_max;
+        }
+        loaded.mode = (std::strcmp(config::kFanDefaultMode, "closed") == 0) ? FanMode::Closed
+                                                                             : FanMode::Open;
+        loaded.duty_pct = static_cast<std::uint8_t>(duty);
+        loaded.setpoint_rpm = setpoint;
+        loaded.source = FanSettingSource::Default;
+        ESP_LOGI(TAG, "fan setting default: %s duty %u%% / setpoint %d RPM",
+                 loaded.mode == FanMode::Closed ? "closed" : "open",
+                 static_cast<unsigned>(loaded.duty_pct),
+                 static_cast<int>(loaded.setpoint_rpm));
     }
-    if (duty > bounds.duty_max) {
-        duty = bounds.duty_max;
+
+    if (!take_lock()) {
+        ESP_LOGE(TAG, "fan state lock unavailable during setting load");
+        return false;
     }
-    std::int32_t setpoint = config::kFanDefaultSetpointRpm;
-    if (setpoint < bounds.rpm_min) {
-        setpoint = bounds.rpm_min;
-    }
-    if (setpoint > bounds.rpm_max) {
-        setpoint = bounds.rpm_max;
-    }
-    s_setting = {};
-    s_setting.mode = (std::strcmp(config::kFanDefaultMode, "closed") == 0) ? FanMode::Closed
-                                                                           : FanMode::Open;
-    s_setting.duty_pct = static_cast<std::uint8_t>(duty);
-    s_setting.setpoint_rpm = setpoint;
-    s_setting.source = FanSettingSource::Default;
-    ESP_LOGI(TAG, "fan setting default: %s duty %u%% / setpoint %d RPM",
-             s_setting.mode == FanMode::Closed ? "closed" : "open",
-             static_cast<unsigned>(s_setting.duty_pct),
-             static_cast<int>(s_setting.setpoint_rpm));
+    s_setting = loaded;
+    give_lock();
+    return true;
 }
 
 /* Persist a snapshot when the value actually changed (write policy,
@@ -491,6 +545,7 @@ void restart_drive_locked()
 
 esp_err_t fan_init()
 {
+    s_ready.store(false, std::memory_order_release);
     s_mutex = xSemaphoreCreateBinaryStatic(&s_mutex_buffer);
     if (s_mutex == nullptr) {
         ESP_LOGE(TAG, "mutex creation failed");
@@ -523,15 +578,18 @@ esp_err_t fan_init()
 
     /* The persisted setting loads even when the drive is disabled: the
      * setting is still accepted, persisted and reported (REQ-009-07). */
-    load_setting();
+    if (!load_setting()) {
+        return ESP_FAIL;
+    }
 
 #if CONFIG_APP_FAN_ENABLE
     s_edge_head.store(0);
     s_edge_tail.store(0);
     s_tacho.reset();
     if (!fan_hw_init()) {
-        /* Boot step 5 is warning-only: the SSH server must stay reachable. */
+        /* Boot step 6 is warning-only: the SSH server must stay reachable. */
         ESP_LOGW(TAG, "fan hardware init failed; fan control unavailable");
+        publish_ready();
         return ESP_OK;
     }
     fan_drive_apply(0); /* safe state: duty 0 */
@@ -539,7 +597,7 @@ esp_err_t fan_init()
     /* Create the control task before reporting the drive as available: without
      * the task there is no control loop and no tacho sampling, so a failure
      * leaves the output at duty 0 and the API reporting the hardware as
-     * unavailable. Boot step 5 is warning-only: the SSH server must stay
+     * unavailable. Boot step 6 is warning-only: the SSH server must stay
      * reachable. */
     if (xTaskCreateStatic(&fan_task, "fan", kTaskStackBytes / sizeof(StackType_t), nullptr,
                           kTaskPriority, s_task_stack, &s_task_tcb) == nullptr) {
@@ -549,6 +607,7 @@ esp_err_t fan_init()
         }
         fan_drive_apply(0);
         s_hw_ok = false;
+        publish_ready();
         return ESP_OK;
     }
     s_hw_ok = true;
@@ -571,12 +630,16 @@ esp_err_t fan_init()
     ESP_LOGI(TAG, "fan drive disabled in this build");
 #endif
 
+    publish_ready();
     return ESP_OK;
 }
 
 FanSetting fan_setting()
 {
-    FanSetting s = {};
+    if (!fan_is_ready()) {
+        return default_setting_snapshot();
+    }
+    FanSetting s = default_setting_snapshot();
     if (take_lock()) {
         s = s_setting;
         give_lock();
@@ -586,7 +649,10 @@ FanSetting fan_setting()
 
 FanLiveState fan_live_state()
 {
-    FanLiveState s = {};
+    if (!fan_is_ready()) {
+        return default_live_snapshot();
+    }
+    FanLiveState s = default_live_snapshot();
     if (take_lock()) {
         s = s_live;
 #if !CONFIG_APP_FAN_ENABLE
@@ -604,6 +670,9 @@ FanLiveState fan_live_state()
 
 util::Result fan_set_closed(std::optional<std::int32_t> rpm)
 {
+    if (!fan_is_ready()) {
+        return {util::ResultCode::ErrStorage, "fan control unavailable"};
+    }
     if (!take_persist_lock()) {
         return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
     }
@@ -641,6 +710,9 @@ util::Result fan_set_closed(std::optional<std::int32_t> rpm)
 
 util::Result fan_set_open(std::optional<int> pct)
 {
+    if (!fan_is_ready()) {
+        return {util::ResultCode::ErrStorage, "fan control unavailable"};
+    }
     if (!take_persist_lock()) {
         return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
     }
@@ -691,6 +763,9 @@ util::Result fan_set_open(std::optional<int> pct)
 
 util::Result fan_drive_on()
 {
+    if (!fan_is_ready()) {
+        return {util::ResultCode::ErrStorage, "fan control unavailable"};
+    }
 #if !CONFIG_APP_FAN_ENABLE
     return {util::ResultCode::Ok, "fan drive disabled in this build"};
 #else
@@ -713,6 +788,9 @@ util::Result fan_drive_on()
 
 util::Result fan_drive_off()
 {
+    if (!fan_is_ready()) {
+        return {util::ResultCode::ErrStorage, "fan control unavailable"};
+    }
 #if !CONFIG_APP_FAN_ENABLE
     return {util::ResultCode::Ok, "fan drive disabled in this build"};
 #else

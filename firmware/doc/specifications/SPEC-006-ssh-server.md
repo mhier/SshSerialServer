@@ -14,7 +14,11 @@ routing (shell/exec/scp/subsystem/pty) and leak-free per-session cleanup.
 ## Object lifecycle
 
 One statically created FreeRTOS task (priority 7, stack 8192 B, `SPEC-002`),
-started at boot step 7 (`REQ-002-01`). It runs the event loop until reset.
+started at boot step 5 (`REQ-002-01`). It runs the event loop until reset.
+Because it starts before the warning-only fan (step 6) and UART reader
+(step 7) steps, both modules publish their readiness atomically and serve
+commands with safe unavailable results or default snapshots until their init
+has completed (`SPEC-011`, `SPEC-010`).
 All session state lives in static storage owned by the task: a fixed table of
 `kMaxConnections = 4` connection entries, of which at most two hold the two
 fixed session slots (`console` and `command`, `REQ-003-05`) and the remaining
@@ -44,7 +48,7 @@ in progress keeps the context (and thus the host key) it built
 
 - `esp_err_t ssh_server_start()` - creates the static task and the listen
   socket (via `netif_create_listen_socket(CONFIG_APP_SSH_PORT)`); returns the
-  failure so `app_main` aborts the boot (`REQ-002-01` step 7, fatal).
+  failure so `app_main` aborts the boot (`REQ-002-01` step 5, fatal).
 
 No other API: the module is a self-contained task.
 

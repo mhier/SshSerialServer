@@ -200,18 +200,19 @@ reset (`REQ-007-08`). Then, in order:
 1. LittleFS mount (never auto-reformat; failure -> in-RAM host key, `REQ-002-03`).
 1. Host key load/create (`hostkey_init`, SPEC-004).
 1. Network backend bring-up (`netif_init`, SPEC-003; failure fatal).
+1. SSH server task start (`ssh_server_start`, SPEC-006; failure fatal). It
+   starts before the warning-only fan (step 6) and UART reader (step 7)
+   steps; both modules publish their readiness atomically and answer commands
+   with safe unavailable results or default snapshots until their init has
+   completed (`SPEC-011`, `SPEC-010`).
 1. Fan init + task start, gated by `CONFIG_APP_FAN_ENABLE` (SPEC-011; warning
    on failure).
 1. UART2 history reader start, gated by `CONFIG_APP_RPI_HISTORY_ENABLE`
    (SPEC-010; warning on failure).
-1. SSH server task start (`ssh_server_start`, SPEC-006; failure fatal). It
-   starts after both warning-only subsystems, so every command sees a
-   completed `fan_init()` and `uart_reader_start()` and their state is
-   published before the SSH task exists.
 1. Rollback grace timer / health marking (`ota_update`, SPEC-008).
 
-Steps 1-4 and 7 failures are fatal and logged with the ESP-IDF error name;
-steps 5-6 log a warning and continue (the SSH server must stay reachable). Boot
+Steps 1-5 failures are fatal and logged with the ESP-IDF error name; steps 6-7
+log a warning and continue (the SSH server must stay reachable). Boot
 diagnostics per `REQ-002-04` are emitted on UART0 only.
 
 ### Steady state
@@ -286,9 +287,9 @@ entries, not on the task stack, so the stack size is unchanged.
 | connection table, slot occupancy, per-session state, output staging, reboot-pending flags | SSH task | SSH task | none needed (only the SSH task touches them) |
 | keyring table | SSH task (handshake auth, command-slot key commands) | SSH task | none needed (one SSH task; key commands only run in the command slot) |
 | console bridge state and kill request | SSH task (console slot step, command-slot `console kill`) | SSH task | none needed (same task; console slot exclusive) |
-| fan setting, control state (PI, drive flag) and live state | fan task (control), SSH task (fan commands) | fan task (control), SSH task (status) | small mutex over all three |
+| fan setting, control state (PI, drive flag) and live state | fan task (control), SSH task (fan commands) | fan task (control), SSH task (status) | small mutex over all three; `s_ready` atomic bool release-published at the end of `fan_init()` after the setting load/publication and acquire-checked before any entry point touches the mutex or guarded state (`SPEC-011`) |
 | tacho edge timestamps | tacho poll timer (PCNT, 1 ms) | fan task | lock-free SPSC ring (64 entries) |
-| history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
+| history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation; reachable only after `uart_reader_ready()` acquire-loads the reader-ready flag published atomically at the end of `uart_reader_start()` (`SPEC-010`) |
 | bridge forward ring | uart_reader task | SSH task (console-slot bridge step) | mutex-guarded fixed ring, 4096 B (hold time covers more than one memcpy) |
 | BOOT_SEL runtime state | rpi_control task (sequences), SSH task (`bootsel`, command slot) | SSH task (`bootsel`) | atomic bool mirror; manual changes refused while a sequence is active |
 | host key DER | SSH task (command-slot `hostkey regen`) | SSH task (context creation at connection start) | none needed (same task; context creation and regen never interleave) |

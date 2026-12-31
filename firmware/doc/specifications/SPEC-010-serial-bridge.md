@@ -12,11 +12,15 @@ client-direction escape.
 ## Object lifecycle
 
 - `UartReader`: one statically created task (priority 3, stack 3072 B,
-  `SPEC-002`), started at boot step 6, gated by
+  `SPEC-002`), started at boot step 7, gated by
   `CONFIG_APP_RPI_HISTORY_ENABLE`; it owns UART2 RX from then on and lives
   until reset (`REQ-008-08`). With history disabled the task does not exist
   and `ConsoleBridge` owns RX for its duration only (degraded mode,
-  `REQ-008-08`).
+  `REQ-008-08`). `uart_reader_start()` publishes reader readiness with
+  release ordering only after the history/forward mutexes, UART2 driver and
+  reader task all exist; any failure path deletes an installed driver,
+  clears the mutex handles and leaves readiness false, so `console` stays
+  refused (`SPEC-006`).
 - `HistoryRing`: static RAM of `CONFIG_APP_RPI_HISTORY_BYTES` (default 4096);
   filled from boot, cleared on reboot, never written to NVS or flash
   (`REQ-008-07`). Zero RAM cost when the feature is disabled.
@@ -41,13 +45,16 @@ client-direction escape.
 
 `header/serial_bridge.hpp`:
 
-- `esp_err_t uart_reader_start()` - boot step 6; warning-only on failure
+- `esp_err_t uart_reader_start()` - boot step 7; warning-only on failure
   (`REQ-002-01`).
 - `bool uart_reader_ready()` - true when the history is disabled (degraded
-  mode: the bridge owns RX) or the reader task is running; `console` is
-  refused with `console unavailable: the UART history reader is not running`
-  and exit status 1 while it is false (`SPEC-006`), so the session task never
-  touches a missing history mutex.
+  mode: the bridge owns RX) or the reader task is running; acquire-loads the
+  atomically published readiness flag, so a command arriving before boot step
+  7 completes (the SSH server starts at step 5) sees `false` until the
+  reader is fully initialised. `console` is refused with
+  `console unavailable: the UART history reader is not running` and exit
+  status 1 while it is false (`SPEC-006`), so the session task never touches
+  a missing history mutex.
 - `bool bridge_begin(util::SshChannel &ch)` - start a console bridge session
   for the console slot: check the reader (`uart_reader_ready()`), attach to
   the reader's forward path instead of creating an own RX (`REQ-008-08`),

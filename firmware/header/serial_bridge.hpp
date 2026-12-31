@@ -30,13 +30,17 @@ enum class BridgeEvent : std::uint8_t {
     Killed,     /* `console kill` from the command slot */
 };
 
-/* Start the always-on UART2 history reader task (boot step 6); warning-only
- * on failure (REQ-002-01). Gated by CONFIG_APP_RPI_HISTORY_ENABLE. */
+/* Start the always-on UART2 history reader task (boot step 7); warning-only
+ * on failure (REQ-002-01). Gated by CONFIG_APP_RPI_HISTORY_ENABLE. Readiness
+ * is published with release ordering only after the mutexes, UART2 driver and
+ * task exist; a failed start cleans up the partial state and leaves the
+ * reader not ready. */
 esp_err_t uart_reader_start();
 
 /* True when the console bridge can run: history disabled (degraded mode, the
- * bridge owns RX) or the reader task is running. `console` is refused while
- * this is false, so the session task never touches a missing history mutex. */
+ * bridge owns RX) or the reader task is running (acquire-load of the
+ * atomically published readiness flag). `console` is refused while this is
+ * false, so the session task never touches a missing history mutex. */
 bool uart_reader_ready();
 
 /* Start a console bridge session for the console slot: attach to the reader's

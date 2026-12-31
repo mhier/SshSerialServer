@@ -14,6 +14,8 @@
 
 /* Create the static task and the listen socket (via
  * netif_create_listen_socket(CONFIG_APP_SSH_PORT)). Returns the failure so
- * app_main aborts the boot (REQ-002-01 boot step 7, fatal). No other API:
- * the module is a self-contained task. */
+ * app_main aborts the boot (REQ-002-01 boot step 5, fatal). No other API:
+ * the module is a self-contained task; the fan and UART reader started later
+ * (steps 6-7) publish readiness atomically and refuse commands safely until
+ * their init is complete. */
 esp_err_t ssh_server_start();

@@ -20,6 +20,17 @@ def test_boot_smoke(qemu, images, client_key):  # noqa: ARG001
     assert "authorized keys: 1" in log, "seed key not imported"
     assert "free heap after init:" in log, "boot diagnostics incomplete"
 
+    # Warning-only steps 6-7 still run before boot completes, in REQ-002-01
+    # order: fan setting load/publish, then UART history reader start.
+    fan_pos = log.find("fan setting default:")
+    reader_pos = log.find("UART2 history reader started")
+    boot_pos = log.find("boot complete")
+    assert fan_pos >= 0, "fan setting load marker missing"
+    assert reader_pos >= 0, "UART history reader start marker missing"
+    assert boot_pos >= 0, "boot complete marker missing"
+    assert fan_pos < reader_pos < boot_pos, \
+        "warning-only fan/reader init order or boot completion changed"
+
     # SSH is reachable on the emulated Ethernet.
     result = ssh_run(client_key, qemu.port, "status")
     assert result.returncode == 0, result.stderr

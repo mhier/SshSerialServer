@@ -73,9 +73,12 @@ StaticSemaphore_t s_forward_mutex_buffer;
 SemaphoreHandle_t s_forward_mutex = nullptr;
 std::atomic<bool> s_bridge_attached{false};
 bool s_overflow_logged = false;
-/* True once uart_reader_start() succeeded; the history mutexes exist only
- * then, so `console` is refused while it is false (REQ-005-07). */
-bool s_reader_ready = false;
+/* True once uart_reader_start() succeeded and the reader mutexes, UART2
+ * driver and task exist. Published with release ordering after the complete
+ * init and acquire-loaded by uart_reader_ready()/bridge_begin(); cleared on
+ * any start failure after the partial state is cleaned up, so `console` is
+ * refused while it is false (REQ-005-07, REQ-002-01, SPEC-010). */
+std::atomic<bool> s_reader_ready{false};
 
 /* Caller holds s_forward_mutex and has checked s_bridge_attached. Returns
  * whether the ring overflowed. */
@@ -305,8 +308,13 @@ esp_err_t uart_driver_install_shared()
         return err;
     }
     /* IO16 = ESP RXD2 (RPI_TX), IO17 = ESP TXD2 (RPI_RX), no flow control. */
-    return uart_set_pin(static_cast<uart_port_t>(kUartNum), config::kRpiTxGpio,
-                        config::kRpiRxGpio, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    const esp_err_t pin_err =
+        uart_set_pin(static_cast<uart_port_t>(kUartNum), config::kRpiTxGpio,
+                     config::kRpiRxGpio, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    if (pin_err != ESP_OK) {
+        uart_driver_delete(static_cast<uart_port_t>(kUartNum));
+    }
+    return pin_err;
 }
 
 /* --- Reader task (REQ-008-08) ------------------------------------------------ */
@@ -464,9 +472,13 @@ esp_err_t uart_reader_start()
      * duration only (REQ-008-08). */
     return ESP_OK;
 #else
+    s_reader_ready.store(false, std::memory_order_release);
     s_history_mutex = xSemaphoreCreateBinaryStatic(&s_history_mutex_buffer);
     s_forward_mutex = xSemaphoreCreateBinaryStatic(&s_forward_mutex_buffer);
     if (s_history_mutex == nullptr || s_forward_mutex == nullptr) {
+        ESP_LOGE(TAG, "history mutex creation failed");
+        s_history_mutex = nullptr;
+        s_forward_mutex = nullptr;
         return ESP_FAIL;
     }
     /* Static binary semaphores start taken; give them once so they behave
@@ -477,6 +489,8 @@ esp_err_t uart_reader_start()
     const esp_err_t err = uart_driver_install_shared();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "UART2 driver install failed: %s", esp_err_to_name(err));
+        s_history_mutex = nullptr;
+        s_forward_mutex = nullptr;
         return err;
     }
 
@@ -484,9 +498,12 @@ esp_err_t uart_reader_start()
                           sizeof(s_reader_stack) / sizeof(StackType_t), nullptr, 3,
                           s_reader_stack, &s_reader_tcb) == nullptr) {
         ESP_LOGE(TAG, "uart_reader task creation failed");
+        uart_driver_delete(static_cast<uart_port_t>(kUartNum));
+        s_history_mutex = nullptr;
+        s_forward_mutex = nullptr;
         return ESP_FAIL;
     }
-    s_reader_ready = true;
+    s_reader_ready.store(true, std::memory_order_release);
     ESP_LOGI(TAG, "UART2 history reader started (%u B history, %u ms poll)",
              static_cast<unsigned>(config::kHistoryBytes),
              static_cast<unsigned>(config::kHistoryPollMs));
@@ -497,7 +514,7 @@ esp_err_t uart_reader_start()
 bool uart_reader_ready()
 {
 #if CONFIG_APP_RPI_HISTORY_ENABLE
-    return s_reader_ready;
+    return s_reader_ready.load(std::memory_order_acquire);
 #else
     /* Degraded mode: no reader exists by design; the bridge owns RX for its
      * duration only (REQ-008-08). */
@@ -514,7 +531,7 @@ bool bridge_begin(util::SshChannel &ch)
     }
     if (!uart_reader_ready()) {
         /* The history mutexes do not exist when the reader never started
-         * (boot step 6 failed); the console request is refused (SPEC-006). */
+         * (boot step 7 failed); the console request is refused (SPEC-006). */
         ESP_LOGW(TAG, "console requested but the history reader is not running");
         return false;
     }

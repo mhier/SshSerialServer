@@ -10,15 +10,30 @@ stall handling and the NVS-persisted mode/setting.
 
 ## Object lifecycle
 
-A single static instance. `fan_init()` runs at boot step 5 (`REQ-002-01`): it
-loads the persisted setting (invalid/unreadable -> defaults + log, never
-blocks boot), drives the GPIO to the safe state (duty 0) and starts the task
-only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
+A single static instance. `fan_init()` runs at boot step 6 (`REQ-002-01`) in
+the warning-only step after the SSH server (step 5): it loads the persisted
+setting (invalid/unreadable -> defaults + log, never blocks boot), holds
+`s_mutex` while publishing the loaded/default setting, drives the GPIO to the
+safe state (duty 0) and starts the task only when
+`CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
 If the hardware initialisation or the task creation fails, boot continues
 (warning-only), the output stays in the safe state (duty 0), the tacho poll
 timer is not left running, and the drive is reported as unavailable:
 `fan_drive_on()`/`fan_drive_off()` reject with "fan hardware unavailable"
 while the setting is still accepted, persisted and reported.
+
+Module readiness (`s_ready`, atomic bool) is published with release ordering
+at the end of `fan_init()` only after the setting is loaded and published
+and, when the drive is enabled, the task exists and the drive start was
+applied. Every public entry point acquire-loads it before touching `s_mutex`
+or any guarded state, because the SSH server started at step 5 may serve
+commands before step 6 completes: before readiness `fan_setting()` and
+`fan_live_state()` return safe default snapshots (open loop, duty 0,
+setpoint 0, source `default`; live state `off`, duty/rpm/tacho 0) and
+`fan_set_closed()`, `fan_set_open()`, `fan_drive_on()` and `fan_drive_off()`
+report "fan control unavailable" without locking. If `fan_init()` fails to
+create its mutexes or load the setting, readiness is never published and the
+module stays unavailable (warning-only boot).
 
 ## Dependencies
 
@@ -39,7 +54,9 @@ while the setting is still accepted, persisted and reported.
 - `FanSetting fan_setting()` - `{mode, duty_pct, setpoint_rpm, source}`
   snapshot (source = `nvs`/`default`); `FanLiveState fan_live_state()` -
   `{state, duty_pct, rpm, tacho_hz}`. Both mutex-guarded snapshots for the
-  SSH task (`SPEC-002` shared-state table).
+  SSH task (`SPEC-002` shared-state table); before module readiness or when
+  the mutex is unavailable they return the safe default snapshots described
+  above.
 - `Result fan_set_closed(std::optional<std::int32_t> rpm)` - validate the
   setpoint against `CONFIG_APP_FAN_RPM_MIN/MAX` (defaults 100/5000;
   out-of-range is rejected, not clamped, 2026-12-12 decision), persist mode
@@ -52,8 +69,9 @@ while the setting is still accepted, persisted and reported.
   persisted (`REQ-009-06`, `NFR-000-03`); `on` resumes the stored setting.
   `off` reports an error when duty 0 cannot be applied yet; the drive is
   already disabled and the control loop keeps retrying duty 0 (fail-safe).
-- Every public setter takes the module mutex for validation and the runtime
-  state update; the control task reads setting and drive flag, steps the PI
+- Every public setter acquire-checks readiness, then takes the module mutex
+  for validation and the runtime state update; the control task reads
+  setting and drive flag, steps the PI
   loop, applies the duty and publishes the live state in one locked section,
   so the mutex guards the whole control state ({setting, integrator/stall
   state, drive flag, live state}), not only the snapshot readers (`SPEC-002`

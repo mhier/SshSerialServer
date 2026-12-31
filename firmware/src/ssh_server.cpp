@@ -1454,7 +1454,7 @@ esp_err_t ssh_server_start()
     if (s_listen_fd < 0) {
         ESP_LOGE(TAG, "listen socket on port %u failed: %d",
                  static_cast<unsigned>(config::kSshPort), errno);
-        /* Fatal (REQ-002-01 step 7): the caller aborts the boot. */
+        /* Fatal (REQ-002-01 step 5): the caller aborts the boot. */
         return ESP_FAIL;
     }
 
