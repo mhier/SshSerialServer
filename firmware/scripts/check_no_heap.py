@@ -4,9 +4,9 @@
 Fails (exit 1) if a firmware source uses new/delete/malloc/calloc/realloc/free
 or an allocating standard container. Comments and string literals are
 stripped first so prose cannot trip the check; a line that genuinely must use
-one of the forbidden tokens is exempted by containing the marker
-"heap-allow" in its original text (documented RAII exceptions, SPEC-000).
-Line numbers are preserved in the stripped text.
+one of the forbidden tokens is exempted when a comment on that line contains
+the marker "heap-allow" (documented RAII exceptions, SPEC-000). Line numbers
+are preserved in the stripped text.
 
 Invoked from src/CMakeLists.txt at configure time (SPEC-001-08: the build
 fails loudly)."""
@@ -29,27 +29,49 @@ PATTERNS = [
 ]
 
 
-def strip_comments_and_strings(text: str) -> str:
+def _record_comment_marker(comment: str, lineno: int,
+                           marker_lines: set[int]) -> None:
+    if "heap-allow" in comment:
+        marker_lines.add(lineno)
+
+
+def strip_comments_and_strings(text: str) -> tuple[str, set[int]]:
     out = []
+    marker_lines: set[int] = set()
     i = 0
     n = len(text)
+    lineno = 1
     while i < n:
         c = text[i]
         if c == "/" and i + 1 < n and text[i + 1] == "*":
             i += 2
+            segment_start = i
+            segment_line = lineno
             while i < n:
                 if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    _record_comment_marker(text[segment_start:i],
+                                           segment_line, marker_lines)
                     i += 2
                     break
                 if text[i] == "\n":
+                    _record_comment_marker(text[segment_start:i],
+                                           segment_line, marker_lines)
                     out.append("\n")
+                    lineno += 1
+                    i += 1
+                    segment_start = i
+                    segment_line = lineno
+                    continue
                 i += 1
+            else:
+                _record_comment_marker(text[segment_start:i],
+                                       segment_line, marker_lines)
             continue
         if c == "/" and i + 1 < n and text[i + 1] == "/":
             j = text.find("\n", i)
-            if j < 0:
-                break
-            i = j
+            end = n if j < 0 else j
+            _record_comment_marker(text[i + 2:end], lineno, marker_lines)
+            i = end
             continue
         if c in "\"'":
             quote = c
@@ -69,10 +91,13 @@ def strip_comments_and_strings(text: str) -> str:
                 i += 1
             out.append('""')  # replace the literal with an empty one
             out.append("\n" * newlines)
+            lineno += newlines
             continue
         out.append(c)
+        if c == "\n":
+            lineno += 1
         i += 1
-    return "".join(out)
+    return "".join(out), marker_lines
 
 
 def main() -> int:
@@ -82,11 +107,9 @@ def main() -> int:
     violations = 0
     for path in targets:
         text = path.read_text(encoding="utf-8", errors="replace")
-        original_lines = text.splitlines()
-        stripped = strip_comments_and_strings(text)
+        stripped, marker_lines = strip_comments_and_strings(text)
         for lineno, line in enumerate(stripped.splitlines(), start=1):
-            original = original_lines[lineno - 1] if lineno <= len(original_lines) else ""
-            if "heap-allow" in original:
+            if lineno in marker_lines:
                 continue
             for pattern in PATTERNS:
                 m = pattern.search(line)

@@ -52,3 +52,44 @@ def test_block_comment_preserves_line_numbers(tmp_path):
     result = run_check(tmp_path, source)
     assert result.returncode == 1
     assert "sample.cpp:5:" in result.stderr
+
+
+def test_line_comment_preserves_line_numbers(tmp_path):
+    source = (
+        "int a;\n"
+        "// single line comment\n"
+        "void f() { (void)malloc(4); }\n"
+    )
+    result = run_check(tmp_path, source)
+    assert result.returncode == 1
+    assert "sample.cpp:3:" in result.stderr
+
+
+def test_string_literal_marker_does_not_exempt_line(tmp_path):
+    source = (
+        "void f() { (void)malloc(4); }\n"
+        'const char *marker = "heap-allow";\n'
+    )
+    result = run_check(tmp_path, source)
+    assert result.returncode == 1
+    assert "sample.cpp:1:" in result.stderr
+
+
+def test_string_literal_marker_on_same_line_does_not_exempt(tmp_path):
+    source = (
+        'const char *marker = "heap-allow"; '
+        "void f() { (void)malloc(4); }\n"
+    )
+    result = run_check(tmp_path, source)
+    assert result.returncode == 1
+    assert "sample.cpp:1:" in result.stderr
+
+
+def test_unterminated_block_comment_at_eof(tmp_path):
+    source = (
+        "void f() { (void)malloc(4); }\n"
+        "/* heap-allow: documented exception\n"
+    )
+    result = run_check(tmp_path, source)
+    assert result.returncode == 1
+    assert "sample.cpp:1:" in result.stderr

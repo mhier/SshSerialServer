@@ -22,9 +22,9 @@
   and export, the make program and PATH shim of the build directory, wolfSSH
   submodule fetch. It carries no project settings.
 - `firmware/cmake/fw_tests.cmake` - enables CTest, declares the host test,
-  the `qemu-images` setup fixture and one CTest test per QEMU test case with
-  their environment, and the `host-tests`, `qemu-tests` and `check` targets
-  (`SPEC-001-10`, `SPEC-012`). No project settings either.
+  the script tests, the `qemu-images` setup fixture and one CTest test per
+  QEMU test case with their environment, and the `host-tests`, `qemu-tests`
+  and `check` targets (`SPEC-001-10`, `SPEC-012`). No project settings either.
 - `firmware/src/CMakeLists.txt` - the only place that enumerates project files
   and the place that sets the C++ flags:
   `file(GLOB_RECURSE app_srcs CONFIGURE_DEPENDS "*.cpp")` +
@@ -73,8 +73,11 @@ firmware/
 ├── header/            (*.hpp, one per module + config.hpp)
 ├── src/               (*.cpp + CMakeLists.txt + idf_component.yml + Kconfig.projbuild)
 ├── doc/               (requirements/, specifications/)
+├── scripts/           (check_no_heap.py, check_qemu_test_registry.py,
+│                       esp32_monitor.py)
 └── test/
     ├── qemu/          (pytest QEMU smoke tests + helpers)
+    ├── scripts/       (pytest tests for the helper scripts)
     └── host/          (Catch2 unit tests for the pure functions, system g++)
 ```
 
@@ -236,8 +239,8 @@ off.
   warnings from project sources, in a shell that has not sourced an ESP-IDF
   environment and has no `IDF_PATH`, `IDF_TOOLS_PATH` or toolchain in `PATH`
   (`SPEC-001-10`); re-configuring an existing directory needs no network.
-- `make test` (equivalently `ctest` in the build directory) passes both the host
-  and the QEMU layers (`SPEC-001-10`, `SPEC-012`).
+- `make test` (equivalently `ctest` in the build directory) passes the host,
+  script and QEMU layers (`SPEC-001-10`, `SPEC-012`).
 - App size < the OTA slot (1,310,720 B budget / 1,376,256 B slot, `NFR-000-06`);
   the size is reported by the tests.
 - The build uses the required C++ standard with exceptions/RTTI off, and the
@@ -265,7 +268,7 @@ configured, built and ran the host tests.
 cmake -B build .            # once per build directory; needs network only if
                             # something has to be fetched (step 3, step 4)
 cmake --build build         # or: cd build && make
-cd build && make test       # host unit tests + QEMU smoke tests
+cd build && make test       # host unit tests + script tests + QEMU smoke tests
 cd build && make flash      # program the board
 cd build && make monitor    # UART0
 cd build && make ota        # upload the image to pvecon:/firmware.bin
@@ -469,10 +472,13 @@ entirely.
 
 ### Step 9 - Tests and their environment
 
-`firmware/cmake/fw_tests.cmake` declares the host test, the QEMU fixture setup
-and one CTest test per QEMU test case, with timeouts, working directories and
-the convenience targets:
+`firmware/cmake/fw_tests.cmake` declares the host test, the script tests, the
+QEMU fixture setup and one CTest test per QEMU test case, with timeouts,
+working directories and the convenience targets:
 
+- `script-tests` runs `<FW_PYTEST_EXECUTABLE> <source>/test/scripts -v` with
+  `firmware/` as the working directory; the helper-script tests need no
+  environment;
 - `qemu-images` runs `<FW_PYTEST_EXECUTABLE> <source>/test/qemu/test_prepare.py -v`
   as the CTest fixture setup (`FIXTURES_SETUP qemu_images`): it builds the
   client key, the test images and the shared base flash image once;
@@ -497,7 +503,8 @@ the convenience targets:
 - the `qemu-tests` target runs all tests labelled `qemu` (`ctest -L qemu`).
 
 `include(CTest)` provides the `test` target, so `make test` runs the host test,
-the setup fixture and every QEMU test case; `host-tests` needs no environment.
+the script tests, the setup fixture and every QEMU test case; `host-tests`
+and `script-tests` need no environment.
 
 ### Step 10 - Idempotence and repair
 
@@ -547,8 +554,9 @@ Python environment is completed in place. Nothing else is ever deleted.
   compiler and pytest;
 - `make` builds, also after `rm -rf <build>/bootloader`, and touching a project
   file re-configures without network;
-- `make test` runs the host tests and every QEMU test case with the managed
-  pytest (one CTest entry per case, parallelisable with `ctest -j`);
+- `make test` runs the host tests, the script tests and every QEMU test case
+  with the managed pytest (one CTest entry per case, parallelisable with
+  `ctest -j`);
 - `make flash ESPPORT=<port>` programs the board, `make monitor` shows UART0 and
   `make ota` uploads the image to `pvecon:/firmware.bin` with `scp -O`;
 - a second, empty build directory configures offline from the located

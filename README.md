@@ -75,7 +75,7 @@ system (network access needed once); no ESP-IDF environment has to be sourced.
 ```sh
 cmake -B firmware/build
 cmake --build firmware/build
-cd firmware/build && make test                  # host unit + QEMU tests
+cd firmware/build && make test                  # host unit + script + QEMU tests
 ```
 
 Local settings (Wi-Fi SSID and PSK, hostname, the bootstrap `authorized_keys`
@@ -184,10 +184,11 @@ convenience target `cd firmware/build && make ota` runs the same upload.
 
 ### Tests
 
-`make test` runs the Catch2 host unit tests (platform-independent cores) and
-the pytest QEMU smoke tests (firmware over emulated Ethernet and SSH).
-`make host-tests` and `make qemu-tests` run the two layers separately;
-individual QEMU cases can be selected with `ctest -R <name>`.
+`make test` runs the Catch2 host unit tests (platform-independent cores), the
+pytest regression tests for the helper scripts and the pytest QEMU smoke
+tests (firmware over emulated Ethernet and SSH). `make host-tests` and
+`make qemu-tests` run one layer separately; individual QEMU cases can be
+selected with `ctest -R <name>`.
 
 ### Source layout
 
@@ -197,7 +198,7 @@ Paths are relative to `firmware/`:
 | --- | --- |
 | `src/`, `header/` | application sources and public headers (component `src`) |
 | `components/wolfssl/`, `components/wolfssh/`, `external/wolfssh/` | vendored wolfSSL, wolfSSH adapter and submodule |
-| `test/host/`, `test/qemu/` | host unit tests, QEMU pytest harness |
+| `test/host/`, `test/scripts/`, `test/qemu/` | host unit tests, helper-script tests, QEMU pytest harness |
 | `cmake/` | build bootstrap and test automation |
 | `doc/` | requirements (`doc/requirements/`) and specifications (`doc/specifications/`) |
 

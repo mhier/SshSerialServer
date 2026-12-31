@@ -1,8 +1,9 @@
-# SPEC-012 - Test Plan (host unit tests + QEMU smoke tests)
+# SPEC-012 - Test Plan (host unit tests + script tests + QEMU smoke tests)
 
 **Classes:** none (test executables and the QEMU test harness)
-**Synopsis:** the two verification layers: Catch2 host unit tests for the
-pure cores and pytest QEMU smoke tests for the integrated firmware.
+**Synopsis:** the verification layers: Catch2 host unit tests for the pure
+cores, pytest regression tests for the build/check helper scripts and pytest
+QEMU smoke tests for the integrated firmware.
 **Implements:** `REQ-012-01` ... `REQ-012-05`, `NFR-000-10`.
 **Status:** Implemented (finalised 2026-12-29)
 
@@ -40,6 +41,19 @@ channel-request callback (`channel_req_subsys_cb`, `SPEC-006`), so it is
 integration-level and has no host-test vector. QEMU-03 asserts the refusal
 (an `ssh -s ... sftp` request fails cleanly, the connection closes and the
 device keeps serving, `REQ-003-04`).
+
+## Script tests (`firmware/test/scripts/`)
+
+- Harness: **pytest** with the managed interpreter (`SPEC-001-10` step 8),
+  running from the `firmware/` working directory through the CTest test
+  `script-tests` (`SPEC-001-10` step 9). No ESP-IDF environment is needed.
+- `test_check_no_heap.py` covers the `check_no_heap.py` exemptions: the
+  `heap-allow` marker is recognised only inside a `//` or block comment (not
+  in a string literal), and reported line numbers are preserved across block
+  comments, line comments and an unterminated block comment at EOF.
+- `test_qemu_restart_logic.py` covers the restart/fallback logic of the QEMU
+  harness without launching QEMU (reset-cause classification and the strict
+  fallback re-wait reporting).
 
 ## QEMU smoke tests (`firmware/test/qemu/`)
 
@@ -79,9 +93,9 @@ device keeps serving, `REQ-003-04`).
 
 ### Test environment and entry points
 
-- Entry points, all from the build directory: `make test` runs the host tests
-  and all QEMU test cases, `make host-tests` and `make qemu-tests` run one
-  layer (`SPEC-001-10` step 9). Each QEMU test case is its own CTest test,
+- Entry points, all from the build directory: `make test` runs the host
+  tests, the script tests and all QEMU test cases, `make host-tests` and
+  `make qemu-tests` run one layer (`SPEC-001-10` step 9). Each QEMU test case is its own CTest test,
   with the fixture setup `qemu-images`; a case can be rerun alone with for
   example `ctest -R qemu-07-rollback`, and `ctest -j` runs cases in parallel.
   The QEMU CTest names are `qemu-01-boot-smoke`, `qemu-02-persistence`,

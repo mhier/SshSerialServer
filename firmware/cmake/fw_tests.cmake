@@ -1,5 +1,5 @@
 # Test automation (SPEC-001-10 step 9, SPEC-012): the Python environment, the
-# two test layers with the environment CTest hands the QEMU suite, and the
+# test layers with the environment CTest hands the QEMU suite, and the
 # convenience targets. Carries no project settings.
 
 include(CTest)
@@ -90,6 +90,15 @@ else()
     endif()
 endif()
 message(STATUS "FW: using ${_fw_pytest_version} (${_fw_pytest})")
+
+# --- script-tests: regression tests of the helper scripts -------------------
+set(_fw_script_tests_dir "${CMAKE_CURRENT_LIST_DIR}/../test/scripts")
+
+add_test(NAME script-tests
+    COMMAND "${_fw_pytest}" "${_fw_script_tests_dir}" -v)
+set_tests_properties(script-tests PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
+    TIMEOUT 120)
 
 # --- host-tests: the standalone Catch2 project -----------------------------
 set(_fw_make_program_opt "-DCMAKE_MAKE_PROGRAM=${FW_MAKE}")
