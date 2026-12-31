@@ -112,8 +112,9 @@ client-direction escape.
 Mutex-guarded single-producer/single-consumer ring, 4096 B static
 (constexpr): producer = `UartReader`, single consumer = the console-slot
 `bridge_step()`. The mutex (static semaphore) guards the ring indices and
-buffer so the drop-oldest overflow can update both indices consistently; hold
-time is one memcpy. Bytes are pushed only while a bridge is attached
+buffer so the drop-oldest overflow can update both indices consistently; the
+same mutex also spans the history append and the snapshot, so its hold time
+covers more than one memcpy. Bytes are pushed only while a bridge is attached
 (`s_bridge_attached`, guarded by the same mutex); attach clears the ring and
 sets the flag, detach clears the flag and the ring, both under that mutex, so
 a chunk accepted while detached cannot be published into a later session.

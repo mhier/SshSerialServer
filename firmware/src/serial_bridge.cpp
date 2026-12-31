@@ -8,8 +8,9 @@
  *
  * The forward ring is mutex-guarded rather than lock-free: drop-oldest
  * overflow needs shared index updates, which a strict SPSC ring cannot do
- * safely. Hold times are bounded by one memcpy; at 115200 sustained (~120 B
- * per 10 ms poll vs 4096 B capacity) the ring must not overflow anyway
+ * safely. The same mutex also spans the history append and the snapshot, so
+ * its hold time covers more than one memcpy; at 115200 sustained (~120 B per
+ * 10 ms poll vs 4096 B capacity) the ring must not overflow anyway
  * (REQ-008-08). */
 #include "serial_bridge.hpp"
 
