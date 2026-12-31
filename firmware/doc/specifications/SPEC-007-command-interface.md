@@ -15,7 +15,7 @@ Both are static: the command table, the parser (pure functions over a static
 command buffer of `CONFIG_APP_SSH_CMD_MAX_LEN` bytes) and the help generator
 hold no runtime state beyond that buffer. All commands run in the command
 slot inside the single SSH task (`SPEC-006`), one command at a time; the
-module-scope reply and help buffers are therefore single-caller safe. The
+module-scope reply buffer is therefore single-caller safe. The
 `console` bridge is started and stepped by the SSH event loop in the console
 slot and lives in `serial_bridge` (SPEC-010); `console kill` and `status`
 reach it through `serial_bridge`'s `console_session_kill()` and

@@ -298,8 +298,8 @@ entries, not on the task stack, so the stack size is unchanged.
 Only the SSH task touches wolfSSH objects; wolfSSL stays compiled
 `SINGLE_THREADED` (`SPEC-001-04`). Both session slots, the bridge step and
 all command handlers run inside the one SSH task, one step at a time, so
-module-scope scratch buffers (`s_line`, the help text buffers, the bridge
-replay snapshot, the QEMU feed buffer) remain single-caller safe. No task
+module-scope scratch buffers (`s_line`, the bridge replay snapshot, the QEMU
+feed buffer) remain single-caller safe. No task
 ever blocks indefinitely: every wait has a timeout or is a bounded event-loop
 step (`REQ-002-06`), and a stalled or dead session affects only its own
 connection entry (`REQ-003-05`).
