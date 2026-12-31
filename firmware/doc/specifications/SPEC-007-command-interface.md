@@ -93,7 +93,7 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 | `status` | none | `key: value` lines per `REQ-005-05` (no `mdns` field) | 0 | below |
 | `fan` | none | print stored setting + live state (`REQ-009-06`) | 0 | SPEC-011 |
 | `fan <rpm>` / `fan auto [<rpm>]` | optional RPM | closed loop, given or stored setpoint; persisted; out of 100...5000 (Kconfig bounds) rejected | 0 / non-zero | SPEC-011 |
-| `fan duty <pct>` / `fan open [<pct>]` | optional integer percent | open loop fixed duty; persisted; clamped to 5...90 with the applied value reported; `duty 0` rejected (use `fan off`) | 0 / non-zero | SPEC-011 |
+| `fan duty <pct>` / `fan open [<pct>]` | optional integer percent | open loop fixed duty; persisted; clamped to `CONFIG_APP_FAN_DUTY_MIN/MAX` (defaults 5...90) with the applied value reported; `duty 0` rejected (use `fan off`) | 0 / non-zero | SPEC-011 |
 | `fan on` | none | re-enable drive from the stored setting (not persisted) | 0 | SPEC-011 |
 | `fan off` | none | duty 0, drive stopped (runtime only, never persisted) | 0 | SPEC-011 |
 | `key list` | none | index / origin / type / comment / `SHA256:` table (`REQ-004-05`) | 0 | SPEC-005 |

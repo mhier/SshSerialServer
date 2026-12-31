@@ -58,8 +58,9 @@ FanLiveState fan_live_state();
 util::Result fan_set_closed(std::optional<std::int32_t> rpm);
 
 /* Open loop at a fixed integer percent duty; 0 is rejected (use fan off);
- * values outside 5...90 are clamped and the applied value is reported
- * (REQ-009-03/06); persists mode open + duty; soft start. */
+ * values outside CONFIG_APP_FAN_DUTY_MIN/MAX (defaults 5/90) are clamped and
+ * the applied value is reported (REQ-009-03/06); persists mode open + duty;
+ * soft start. */
 util::Result fan_set_open(std::optional<int> pct);
 
 /* Runtime only, never persisted (REQ-009-06, NFR-000-03); on resumes the

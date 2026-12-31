@@ -40,8 +40,9 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
   out-of-range is rejected, not clamped, 2026-12-12 decision), persist mode
   `closed` + setpoint, restart the drive through the soft-start ramp.
 - `Result fan_set_open(std::optional<int> pct)` - integer percent; `0` is
-  rejected (use `fan off`); values outside 5...90 are clamped and the applied
-  value is reported (`REQ-009-03/06`); persist mode `open` + duty; soft start.
+  rejected (use `fan off`); values outside `CONFIG_APP_FAN_DUTY_MIN/MAX`
+  (defaults 5/90) are clamped and the applied value is reported
+  (`REQ-009-03/06`); persist mode `open` + duty; soft start.
 - `Result fan_drive_on()` / `Result fan_drive_off()` - runtime only, never
   persisted (`REQ-009-06`, `NFR-000-03`); `on` resumes the stored setting.
 - Every public setter takes the module mutex for validation and the runtime
@@ -67,7 +68,7 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
   action without a fresh estimate.
 - PI step: `u = Kp * e + I` with `e = setpoint_rpm - rpm`,
   `I += Ki * e * dt` (`dt` = 0.1 s); output clamped to
-  `[CONFIG_APP_FAN_DUTY_MIN, CONFIG_APP_FAN_DUTY_MAX]` = `[5, 90]` %
+  `[CONFIG_APP_FAN_DUTY_MIN, CONFIG_APP_FAN_DUTY_MAX]` (defaults 5...90 %)
   (`REQ-009-03`: clamps apply in both modes and bound the operating point).
 - Anti-windup: the integrator is clamped to the same band and integration
   stops when the output is saturated and the error pushes further
@@ -86,11 +87,12 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
 On enable (boot, `fan on`, `fan auto`, `fan duty`, `fan <rpm>`), duty ramps
 monotonically from 0 to the operating point over
 `CONFIG_APP_FAN_SOFTSTART_MS` (default 1000 ms), stepped once per 100 ms
-(~10 steps/s). The ramp is exempt from the 5 % minimum (it passes through the
-band from 0) and is interruptible by `fan off`, a mode change, a new
-duty/setpoint or a stall. A mode change takes effect at the next iteration
-through the ramp - never an instantaneous duty jump (`REQ-009-03`). Rationale:
-protect L1 (1 mH) and the BD136/BAT54C path from inrush (`NFR-000-05`).
+(~10 steps/s). The ramp is exempt from the `CONFIG_APP_FAN_DUTY_MIN` minimum
+(it passes through the band from 0) and is interruptible by `fan off`, a mode
+change, a new duty/setpoint or a stall. A mode change takes effect at the next
+iteration through the ramp - never an instantaneous duty jump (`REQ-009-03`).
+Rationale: protect L1 (1 mH) and the BD136/BAT54C path from inrush
+(`NFR-000-05`).
 
 ## Stall detection and handling (`REQ-009-05`)
 
