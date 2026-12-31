@@ -116,3 +116,82 @@ TEST_CASE("history: snapshot is bounded by the output capacity", "[REQ-008-07]")
     std::uint8_t out[4];
     REQUIRE(h.snapshot(out, sizeof(out)) == 4);
 }
+
+TEST_CASE("history: partial line wraps in its circular buffer", "[REQ-008-07]")
+{
+    std::uint8_t lines[64];
+    std::uint8_t partial[8];
+    history_core::History h(lines, sizeof(lines), partial, sizeof(partial));
+
+    /* Split the over-long line across appends so the cursor wraps. */
+    const char *chunks[] = {"123", "456", "789", "AB", "\n"};
+    for (const char *chunk : chunks) {
+        h.append(reinterpret_cast<const std::uint8_t *>(chunk), std::strlen(chunk));
+    }
+    std::uint8_t out[64];
+    REQUIRE(snap(h, out, sizeof(out)) == "56789AB\n");
+}
+
+TEST_CASE("history: completed lines wrap in their circular buffer", "[REQ-008-07]")
+{
+    std::uint8_t lines[8];
+    std::uint8_t partial[16];
+    history_core::History h(lines, sizeof(lines), partial, sizeof(partial));
+
+    h.append(reinterpret_cast<const std::uint8_t *>("aa\nbb\n"), 6);
+    h.append(reinterpret_cast<const std::uint8_t *>("cc\n"), 3);
+    h.append(reinterpret_cast<const std::uint8_t *>("dd\n"), 3);
+    std::uint8_t out[8];
+    REQUIRE(snap(h, out, sizeof(out)) == "cc\ndd\n");
+
+    /* The line now wraps across the physical end of the lines buffer. */
+    h.append(reinterpret_cast<const std::uint8_t *>("eee\n"), 4);
+    REQUIRE(snap(h, out, sizeof(out)) == "dd\neee\n");
+    REQUIRE(h.size() == 7);
+
+    /* A single line longer than the whole lines budget still keeps its most
+     * recent bytes, even after the buffer has wrapped. */
+    h.append(reinterpret_cast<const std::uint8_t *>("0123456789\n"), 11);
+    REQUIRE(snap(h, out, sizeof(out)) == "3456789\n");
+    REQUIRE(h.size() == 8);
+}
+
+TEST_CASE("history: wrapped snapshot honours output capacity", "[REQ-008-07]")
+{
+    std::uint8_t lines[8];
+    std::uint8_t partial[16];
+    history_core::History h(lines, sizeof(lines), partial, sizeof(partial));
+
+    h.append(reinterpret_cast<const std::uint8_t *>("aa\nbb\ncc\ndd\n"), 12);
+    h.append(reinterpret_cast<const std::uint8_t *>("xy"), 2);
+    REQUIRE(h.size() == 8);
+    std::uint8_t out[5];
+    /* Prefix of the logical content in order: complete lines then partial. */
+    REQUIRE(snap(h, out, sizeof(out)) == "cc\ndd");
+}
+
+TEST_CASE("history: a zero lines capacity discards complete lines", "[REQ-008-07]")
+{
+    std::uint8_t partial[8];
+    history_core::History h(nullptr, 0, partial, sizeof(partial));
+
+    h.append(reinterpret_cast<const std::uint8_t *>("abc\ndef\npromp"), 13);
+    REQUIRE(h.size() == 5);
+    std::uint8_t out[16];
+    REQUIRE(snap(h, out, sizeof(out)) == "promp");
+}
+
+TEST_CASE("history: line splitting across appends keeps ordering", "[REQ-008-07]")
+{
+    std::uint8_t lines[10];
+    std::uint8_t partial[6];
+    history_core::History h(lines, sizeof(lines), partial, sizeof(partial));
+
+    const char *chunks[] = {"line", " one\r", "\nli", "ne two\n", "tail"};
+    for (const char *chunk : chunks) {
+        h.append(reinterpret_cast<const std::uint8_t *>(chunk), std::strlen(chunk));
+    }
+    std::uint8_t out[16];
+    REQUIRE(snap(h, out, sizeof(out)) == "e two\ntail");
+    REQUIRE(snap(h, out, sizeof(out)) == "e two\ntail");
+}
