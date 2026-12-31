@@ -33,6 +33,10 @@ namespace {
 constexpr int kUartNum = UART_NUM_2;
 constexpr std::size_t kIoChunk = 256;
 constexpr std::size_t kReplayChunk = 1024; /* replay chunking: 1 kB, no pacing */
+/* Bounded pending TX ring between the channel and the UART2 hardware FIFO
+ * (power of two). A full buffer is back-pressure: the bridge stops reading
+ * channel input until the next step drains it (SPEC-010). */
+constexpr std::size_t kTxPendingBytes = 512;
 
 /* --- History ring (REQ-008-07) ----------------------------------------------
  * Filled from boot, cleared on reboot, never written to NVS or flash. The
@@ -153,8 +157,10 @@ public:
     virtual ~Transport() = default;
     /* Non-blocking: returns the bytes read (0 when none pending). */
     virtual std::size_t read(std::uint8_t *out, std::size_t cap) = 0;
-    /* UART2 TX; false on error. */
-    virtual bool write(const std::uint8_t *data, std::size_t len) = 0;
+    /* Non-blocking UART2 TX: returns the number of bytes accepted (0 when the
+     * hardware FIFO is full) or -1 on error. The caller keeps the remainder
+     * in its pending TX buffer. */
+    virtual int write(const std::uint8_t *data, std::size_t len) = 0;
 };
 
 class UartTransport : public Transport {
@@ -164,10 +170,11 @@ public:
         const int n = uart_read_bytes(static_cast<uart_port_t>(kUartNum), out, cap, 0);
         return (n > 0) ? static_cast<std::size_t>(n) : 0;
     }
-    bool write(const std::uint8_t *data, std::size_t len) override
+    int write(const std::uint8_t *data, std::size_t len) override
     {
-        return uart_write_bytes(static_cast<uart_port_t>(kUartNum), data,
-                                static_cast<int>(len)) == static_cast<int>(len);
+        return uart_tx_chars(static_cast<uart_port_t>(kUartNum),
+                             reinterpret_cast<const char *>(data),
+                             static_cast<std::uint32_t>(len));
     }
 };
 
@@ -202,19 +209,18 @@ public:
         xSemaphoreGive(s_mutex);
         return n;
     }
-    bool write(const std::uint8_t *data, std::size_t len) override
+    int write(const std::uint8_t *data, std::size_t len) override
     {
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         const std::size_t used = tx_head_ - tx_tail_;
-        if (used + len > kCap) {
-            tx_tail_ += used + len - kCap; /* drop oldest */
-        }
-        for (std::size_t i = 0; i < len; ++i) {
+        const std::size_t room = kCap - used;
+        const std::size_t n = (len < room) ? len : room;
+        for (std::size_t i = 0; i < n; ++i) {
             tx_buf_[(tx_head_ + i) & (kCap - 1)] = data[i];
         }
-        tx_head_ += len;
+        tx_head_ += n;
         xSemaphoreGive(s_mutex);
-        return true;
+        return static_cast<int>(n);
     }
 
     bool push(const std::uint8_t *data, std::size_t len)
@@ -283,9 +289,12 @@ esp_err_t uart_driver_install_shared()
         .source_clk = UART_SCLK_DEFAULT,
         .flags = {},
     };
+    /* TX ring size 0: the bridge writes directly into the 128-byte hardware
+     * FIFO with non-blocking uart_tx_chars() from its own pending buffer
+     * (SPEC-010), so the driver allocates no TX ring. */
     esp_err_t err = uart_driver_install(static_cast<uart_port_t>(kUartNum),
                                         static_cast<int>(config::kRpiRxBuffer),
-                                        512 /* TX ring */, 0 /* queue_size */, nullptr, 0);
+                                        0 /* TX ring */, 0 /* queue_size */, nullptr, 0);
     if (err != ESP_OK) {
         return err;
     }
@@ -330,6 +339,62 @@ bool s_active = false;         /* between bridge_begin() and bridge_end() */
 bool s_kill_requested = false;
 std::size_t s_replay_offset = 0;
 std::size_t s_replay_len = 0;
+
+/* Pending TX ring (channel -> UART2): static RAM, bounded, no heap. The SSH
+ * event loop appends channel input and drains it to UART2 on every bridge
+ * step with non-blocking transport writes; a full ring is back-pressure. */
+std::uint8_t s_tx_pending[kTxPendingBytes];
+std::size_t s_tx_head = 0;
+std::size_t s_tx_tail = 0;
+
+std::size_t tx_pending_used()
+{
+    return s_tx_head - s_tx_tail;
+}
+
+std::size_t tx_pending_room()
+{
+    return kTxPendingBytes - tx_pending_used();
+}
+
+void tx_pending_reset()
+{
+    s_tx_head = 0;
+    s_tx_tail = 0;
+}
+
+/* Caller ensures len <= tx_pending_room(). */
+void tx_pending_push(const std::uint8_t *data, std::size_t len)
+{
+    for (std::size_t i = 0; i < len; ++i) {
+        s_tx_pending[(s_tx_head + i) & (kTxPendingBytes - 1)] = data[i];
+    }
+    s_tx_head += len;
+}
+
+/* Drain pending bytes into UART2 without blocking, in order. Stops when the
+ * transport accepts nothing more (hardware FIFO full) or reports an error;
+ * the remainder stays queued for the next bridge step. */
+bool tx_pending_drain()
+{
+    while (s_tx_head != s_tx_tail) {
+        const std::size_t tail = s_tx_tail & (kTxPendingBytes - 1);
+        std::size_t n = s_tx_head - s_tx_tail;
+        const std::size_t contiguous = kTxPendingBytes - tail;
+        if (n > contiguous) {
+            n = contiguous;
+        }
+        const int accepted = transport().write(s_tx_pending + tail, n);
+        if (accepted < 0) {
+            return false;
+        }
+        if (accepted == 0) {
+            break;
+        }
+        s_tx_tail += static_cast<std::size_t>(accepted);
+    }
+    return true;
+}
 #if CONFIG_APP_RPI_HISTORY_ENABLE
 /* The one replay snapshot (console slot exclusive): bytes are taken at bridge
  * start and go out before live bytes. */
@@ -459,6 +524,7 @@ bool bridge_begin(util::SshChannel &ch)
     }
     s_kill_requested = false;
     s_replay_offset = 0;
+    tx_pending_reset();
 #if !CONFIG_APP_RPI_HISTORY_ENABLE
     s_replay_len = 0;
 #endif
@@ -501,22 +567,40 @@ BridgeEvent bridge_step(util::SshChannel &ch)
     }
 #endif
 
-    /* Channel input -> UART2. The escape is detected only on these bytes
-     * (2026-12-12 decision): replayed and live Pi output is never scanned, so
-     * a 0x1D inside the history simply displays. Every other input byte,
-     * including Ctrl-C, is forwarded unchanged. */
-    std::uint8_t in[kIoChunk];
-    const std::size_t n = ch.read_input(in, sizeof(in));
-    std::size_t forward = 0;
-    while (forward < n && in[forward] != config::kBridgeEscape) {
-        ++forward;
-    }
-    /* Bytes before the escape in the same chunk still belong to the Pi. */
-    if (forward > 0 && !transport().write(in, forward)) {
+    /* Drain buffered channel input to UART2 without blocking; a full hardware
+     * FIFO leaves the remainder queued for the next step. */
+    if (!tx_pending_drain()) {
         return BridgeEvent::UartError;
     }
-    if (forward < n) {
-        return BridgeEvent::Escape;
+
+    /* Channel input -> pending TX buffer -> UART2. The escape is detected only
+     * on these bytes (2026-12-12 decision): replayed and live Pi output is
+     * never scanned, so a 0x1D inside the history simply displays. Every other
+     * input byte, including Ctrl-C, is forwarded unchanged. Read only what the
+     * pending buffer can take: a full buffer is back-pressure and leaves the
+     * rest in the channel, preserving byte order. */
+    const std::size_t tx_room = tx_pending_room();
+    if (tx_room > 0) {
+        std::uint8_t in[kIoChunk];
+        std::size_t cap = sizeof(in);
+        if (cap > tx_room) {
+            cap = tx_room;
+        }
+        const std::size_t n = ch.read_input(in, cap);
+        std::size_t forward = 0;
+        while (forward < n && in[forward] != config::kBridgeEscape) {
+            ++forward;
+        }
+        /* Bytes before the escape in the same chunk still belong to the Pi. */
+        if (forward > 0) {
+            tx_pending_push(in, forward);
+            if (!tx_pending_drain()) {
+                return BridgeEvent::UartError;
+            }
+        }
+        if (forward < n) {
+            return BridgeEvent::Escape;
+        }
     }
 
     /* Pi output -> channel: at most one 256 B chunk per step, and only while
@@ -564,6 +648,9 @@ void bridge_end(BridgeEvent reason)
     s_kill_requested = false;
     s_replay_offset = 0;
     s_replay_len = 0;
+    /* Bytes still queued in the pending TX ring are discarded on exit; the
+     * bridge never flushes UART2 or blocks on a stalled peer (SPEC-010). */
+    tx_pending_reset();
     static const char *const reasons[] = {"running", "escape", "eof", "disconnect",
                                           "uart error", "killed"};
     ESP_LOGI(TAG, "bridge closed (%s)", reasons[static_cast<int>(reason)]);
