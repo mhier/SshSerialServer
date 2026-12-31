@@ -463,6 +463,29 @@ void bridge_detach()
 #endif
 }
 
+/* Name of a bridge termination reason for the "bridge closed (<reason>)"
+ * log (REQ-008-04). Exhaustive over BridgeEvent so adding or reordering an
+ * enumerator cannot silently change the log text; the fallback covers a
+ * value outside the enum. */
+const char *bridge_event_name(BridgeEvent reason)
+{
+    switch (reason) {
+    case BridgeEvent::Running:
+        return "running";
+    case BridgeEvent::Escape:
+        return "escape";
+    case BridgeEvent::Eof:
+        return "eof";
+    case BridgeEvent::Disconnect:
+        return "disconnect";
+    case BridgeEvent::UartError:
+        return "uart error";
+    case BridgeEvent::Killed:
+        return "killed";
+    }
+    return "unknown";
+}
+
 } /* anonymous namespace */
 
 esp_err_t uart_reader_start()
@@ -701,9 +724,7 @@ void bridge_end(BridgeEvent reason)
      * any other exit the queued remainder is discarded. The bridge never
      * flushes UART2 or blocks on a stalled peer (SPEC-010). */
     tx_pending_reset();
-    static const char *const reasons[] = {"running", "escape", "eof", "disconnect",
-                                          "uart error", "killed"};
-    ESP_LOGI(TAG, "bridge closed (%s)", reasons[static_cast<int>(reason)]);
+    ESP_LOGI(TAG, "bridge closed (%s)", bridge_event_name(reason));
 }
 
 bool console_session_active()

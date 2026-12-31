@@ -208,11 +208,13 @@ slot is unaffected (`REQ-003-05`).
   pending TX tail has drained, so buffered channel bytes are not lost),
   channel close/connection death (`is_closed()`), UART error (`REQ-008-04`).
 - Exit (`bridge_end()`): log `bridge closed (<reason>)` on UART0 (never
-  UART2) with `escape`, `eof`, `disconnect`, `uart error` or `killed`; any
-  pending TX tail was already drained before `escape`/`eof`, otherwise the
-  remaining pending TX bytes are discarded; the bridge never flushes UART2 -
-  the continuous reader keeps draining it; the bridge is detached; UART2 TX
-  returns to idle-high (`REQ-008-05`).
+  UART2) with `escape`, `eof`, `disconnect`, `uart error` or `killed`; the
+  reason name comes from an exhaustive `switch` over `BridgeEvent` with an
+  `unknown` fallback, so adding or reordering an enumerator cannot silently
+  change the log text; any pending TX tail was already drained before
+  `escape`/`eof`, otherwise the remaining pending TX bytes are discarded; the
+  bridge never flushes UART2 - the continuous reader keeps draining it; the
+  bridge is detached; UART2 TX returns to idle-high (`REQ-008-05`).
 - Parallel command sessions: a command slot session runs between bridge steps
   in the same SSH task; its output goes only to its own channel staging
   buffer, it never writes UART2, and it does not touch the bridge state,
