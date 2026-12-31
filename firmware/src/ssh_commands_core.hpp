@@ -100,10 +100,12 @@ RequestClass classify_request(bool shell_requested, bool pty_requested, bool scp
                               std::string_view exec_command);
 
 /* --- The command table (SPEC-007) -------------------------------------------
- * One static table drives both dispatch and help generation, so help cannot
- * drift from the command set (REQ-005-06). Table order is the help order
- * (REQ-005-02). The test-only qemu_uart_feed/qemu_uart_tx hooks are
- * deliberately not part of the user-facing help. */
+ * The static table feeds help generation only; it does not drive parsing or
+ * dispatch. Parsing in ssh_commands_core.cpp and dispatch in ssh_commands.cpp
+ * are separate and must be kept synchronised manually with this table
+ * (REQ-005-06). Table order is the help order (REQ-005-02). The test-only
+ * qemu_uart_feed/qemu_uart_tx hooks are deliberately not part of the
+ * user-facing help. */
 struct CommandDoc {
     Verb verb;
     const char *usage;              /* as shown in the help text */

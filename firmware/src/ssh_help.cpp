@@ -3,8 +3,9 @@
  *
  * The single help text (REQ-005-01/06): the literal banner wording is fixed
  * by REQ-005-01 and reproduced here; the command lines are generated from
- * the shared command table (cmd_core::kCommandTable) so help cannot drift
- * from the command set (REQ-005-06). */
+ * the command table (cmd_core::kCommandTable), which centralises help only
+ * and must be kept synchronised manually with parsing and dispatch
+ * (REQ-005-06). */
 #include "ssh_help.hpp"
 
 #include <array>

@@ -1,8 +1,9 @@
 /* ssh_help.hpp - banner and generated help text (SPEC-007, module "ssh_help").
  *
- * The single help text (REQ-005-01/06) is generated from the same command
- * table that drives dispatch, so help cannot drift from the command set. The
- * text goes into the session's output staging buffer (SPEC-006). */
+ * The single help text (REQ-005-01/06) is generated from the command table,
+ * which centralises the help entries only; parsing and dispatch are separate
+ * and must be kept synchronised manually with the table. The text goes into
+ * the session's output staging buffer (SPEC-006). */
 #pragma once
 
 #include <cstdint>

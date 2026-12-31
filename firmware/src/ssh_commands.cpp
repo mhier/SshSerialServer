@@ -418,6 +418,8 @@ CommandOutcome ssh_commands_start(std::string_view command, util::SshChannel &ch
         return finished(cmd.exit_status);
     }
 
+    /* Dispatch is a separate switch; cmd_core::kCommandTable feeds help only
+     * and must be kept synchronised manually with this switch and the parser. */
     switch (cmd.verb) {
     case cmd_core::Verb::Console:
         if (cmd.console_sub == cmd_core::ConsoleSub::Kill) {
