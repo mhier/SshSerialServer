@@ -28,6 +28,8 @@ CONSOLE_REFUSED = "console session already active; use 'console kill' to termina
 HOST_KEY_RE = re.compile(r"Server host key: \S+ (SHA256:[A-Za-z0-9+/=]+)")
 # RFC 4253 SSH_MSG_IGNORE with an empty string and six zero padding bytes.
 SSH_MSG_IGNORE_PACKET = bytes.fromhex("0000000c060200000000000000000000")
+
+
 # QEMU test images override the production 1 s source connection window to
 # 5 s (sdkconfig.defaults.qemu) for CPU-load stability. Derive the pause from
 # the configured value so the test follows the image it runs against.
