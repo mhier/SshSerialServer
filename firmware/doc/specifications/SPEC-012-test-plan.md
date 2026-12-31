@@ -95,8 +95,9 @@ device keeps serving, `REQ-003-04`).
 
 - Entry points, all from the build directory: `make test` runs the host
   tests, the script tests and all QEMU test cases, `make host-tests` and
-  `make qemu-tests` run one layer (`SPEC-001-10` step 9). Each QEMU test case is its own CTest test,
-  with the fixture setup `qemu-images`; a case can be rerun alone with for
+  `make qemu-tests` run one layer (`SPEC-001-10` step 9). Each QEMU test
+  case is its own CTest test, with the fixture setup `qemu-images`; a case
+  can be rerun alone with for
   example `ctest -R qemu-07-rollback`, and `ctest -j` runs cases in parallel.
   The QEMU CTest names are `qemu-01-boot-smoke`, `qemu-02-persistence`,
   `qemu-03-ssh-auth`, `qemu-04-key-commands`,

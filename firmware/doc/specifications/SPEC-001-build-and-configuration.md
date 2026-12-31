@@ -476,9 +476,9 @@ entirely.
 QEMU fixture setup and one CTest test per QEMU test case, with timeouts,
 working directories and the convenience targets:
 
-- `script-tests` runs `<FW_PYTEST_EXECUTABLE> <source>/test/scripts -v` with
-  `firmware/` as the working directory; the helper-script tests need no
-  environment;
+- `script-tests` (a CTest test, not a Make target) runs
+  `<FW_PYTEST_EXECUTABLE> <source>/test/scripts -v` with `firmware/` as the
+  working directory; the helper-script tests need no environment;
 - `qemu-images` runs `<FW_PYTEST_EXECUTABLE> <source>/test/qemu/test_prepare.py -v`
   as the CTest fixture setup (`FIXTURES_SETUP qemu_images`): it builds the
   client key, the test images and the shared base flash image once;

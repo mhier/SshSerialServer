@@ -113,8 +113,8 @@ endif()
 # --- SPEC-000 acceptance check: no heap in project code ---------------------
 # Fails the build loudly if a project source allocates (new/delete/malloc/...
 # or an allocating standard container). Comments and string literals are
-# ignored; a line that genuinely must use one is exempted by containing the
-# marker "heap-allow" (documented RAII exceptions, SPEC-000).
+# ignored; a line that genuinely must use one is exempted by a "heap-allow"
+# marker in a comment (documented RAII exceptions, SPEC-000).
 execute_process(
     COMMAND ${PYTHON} "${CMAKE_CURRENT_LIST_DIR}/../scripts/check_no_heap.py"
             "${CMAKE_CURRENT_LIST_DIR}/.."
