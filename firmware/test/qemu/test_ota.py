@@ -2,10 +2,18 @@
 (rollback) - SPEC-012."""
 
 import re
+import subprocess
+import time
 
-from conftest import (FallbackBootMissed, QemuDevice, RUN_DIR,  # noqa: F401
-                      make_flash_image, scp_put, scp_put_ota, ssh_run,
-                      wait_after_restart)
+import pytest
+
+from conftest import (BOOT_TIMEOUT_S, FallbackBootMissed, QemuDevice,  # noqa: F401
+                      RUN_DIR, make_flash_image, scp_put, scp_put_ota,
+                      ssh_run, wait_after_restart)
+
+# CTest kills qemu-07-rollback at 600 s. The test keeps this much margin to
+# report its own failure (and stop QEMU in the finally block) before then.
+ROLLBACK_WALL_CLOCK_BUDGET_S = 300
 
 
 def test_scp_ota(qemu, images, client_key):  # noqa: ARG001
@@ -63,11 +71,21 @@ def test_rollback(images, client_key, tmp_path):  # noqa: ARG001
     flash = RUN_DIR / "flash-rollback.bin"
     make_flash_image(images, "v1", flash)
 
+    deadline = time.monotonic() + ROLLBACK_WALL_CLOCK_BUDGET_S
+
+    def remaining_budget() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            pytest.fail(
+                f"test_rollback exceeded its {ROLLBACK_WALL_CLOCK_BUDGET_S}s "
+                "wall-clock budget before the CTest timeout")
+        return remaining
+
     dev = QemuDevice(flash, "rollback-1")
     # The device is stopped in a finally block: a failing assertion must not
     # orphan the QEMU process (it would crash-loop on its own until killed).
     try:
-        dev.boot()
+        dev.boot(timeout=min(BOOT_TIMEOUT_S, remaining_budget()))
 
         # Upload the rollback-test image via OTA; it reboots into v2r (app1).
         # The QEMU soft-reset failure can make the first v2r boot crash before
@@ -76,28 +94,39 @@ def test_rollback(images, client_key, tmp_path):  # noqa: ARG001
         # retry the update only after verifying that rollback to app0.
         v2r_app, _ = images["v2r"]
         status = ""
-        for _attempt in range(3):
-            scp_put_ota(client_key, dev.port, v2r_app)
+        for attempt in range(3):
+            budget = remaining_budget()
             try:
-                wait_after_restart(dev, r"health marking DISABLED")
+                scp_put_ota(client_key, dev.port, v2r_app,
+                            timeout=max(1, int(budget)))
+                wait_after_restart(dev, r"health marking DISABLED",
+                                   timeout=min(120, budget))
+                status = ssh_run(client_key, dev.port, "status",
+                                 timeout=max(1, int(remaining_budget()))).stdout
             except FallbackBootMissed:
-                status = ssh_run(client_key, dev.port, "status").stdout
+                status = ssh_run(client_key, dev.port, "status",
+                                 timeout=max(1, int(remaining_budget()))).stdout
                 if "ota_slot: app0" not in status:
                     raise
                 continue
-            status = ssh_run(client_key, dev.port, "status").stdout
+            except subprocess.TimeoutExpired as exc:
+                pytest.fail(
+                    f"test_rollback attempt {attempt + 1} timed out within "
+                    f"its wall-clock budget: {exc}")
             if "ota_slot: app1" in status:
                 break
         assert "ota_slot: app1" in status, status
 
         # Force a reboot without health marking: the bootloader must roll back.
+        remaining_budget()
         mark = dev.log_mark()
         dev.reboot(client_key)
         last_boot = dev.log_since(mark)
         assert "boot complete" in last_boot
 
         # The rolled-back image is v1: app0, and no v2r-only banner.
-        status = ssh_run(client_key, dev.port, "status").stdout
+        status = ssh_run(client_key, dev.port, "status",
+                         timeout=max(1, int(remaining_budget()))).stdout
         assert "ota_slot: app0" in status, status
         assert "health marking DISABLED" not in last_boot
     finally:

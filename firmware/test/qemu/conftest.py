@@ -36,6 +36,12 @@ BUILD_DIR = QEMU_DIR / "build"
 SSH_USER = "console"
 BOOT_TIMEOUT_S = 60
 COMMAND_TIMEOUT_S = 60
+# A power-cycle fallback boots before wait_after_restart() re-waits for the
+# expected line. The boot is already complete, so every boot-time pattern has
+# been printed; an absent one (a false rollback) is reported as
+# FallbackBootMissed after this bounded settle window instead of the full
+# restart timeout.
+FALLBACK_SETTLE_TIMEOUT_S = 10
 
 # CTest selects each QEMU test case individually and runs the qemu-images
 # fixture setup test first, which builds the images, key and base flash image.
@@ -578,9 +584,12 @@ def wait_after_restart(device: QemuDevice, pattern: str,
 
     Falls back to a power cycle only when the emulated software-reset boot
     stalls or crashes (see QemuDevice.reboot); the expected line is then
-    awaited again on the fallback boot. Its absence raises FallbackBootMissed
-    with the fallback boot log, so an ordinary caller fails the test instead
-    of the power cycle masking the missing line."""
+    awaited again on the fallback boot. On a completed fallback boot the
+    re-wait uses at most FALLBACK_SETTLE_TIMEOUT_S: boot-time lines have
+    already been printed, so a missing one is still reported as
+    FallbackBootMissed with the fallback boot log, but without waiting out
+    the full restart timeout. Ordinary callers fail the test instead of the
+    power cycle masking the missing line."""
     try:
         device.wait_for(pattern, timeout=timeout, watch_crash=True)
     except (pytest.fail.Exception, QemuCrash):
@@ -588,8 +597,12 @@ def wait_after_restart(device: QemuDevice, pattern: str,
             raise
         mark = device.log_mark()
         device.power_cycle(timeout=timeout)
+        fallback_log = device.log_since(mark)
+        rewait_timeout = timeout
+        if "boot complete" in fallback_log:
+            rewait_timeout = min(timeout, FALLBACK_SETTLE_TIMEOUT_S)
         try:
-            device.wait_for_log(mark, pattern, timeout=timeout,
+            device.wait_for_log(mark, pattern, timeout=rewait_timeout,
                                 watch_crash=True)
         except pytest.fail.Exception as exc:
             raise FallbackBootMissed(pattern,

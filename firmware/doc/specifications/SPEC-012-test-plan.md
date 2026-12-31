@@ -76,14 +76,20 @@ device keeps serving, `REQ-003-04`).
   restarts fails that wait and the power cycle never masks it.
   `wait_after_restart()` strictly awaits the expected line again on the
   fallback boot and reports its absence as an explicit fallback-boot failure
-  with the fallback boot log. Ordinary tests do not catch that failure, so a
-  firmware that never prints the expected line fails; only test_rollback
-  catches it for the known emulator false rollback, after checking that the
-  fallback boot really runs the rolled-back app0 image, and then retries the
-  update. A crashed first boot of an updated image also makes the bootloader
-  roll back correctly (the image never marked itself valid): the
-  fixture-based tests run on a rollback-disabled base image, while
-  test_rollback exercises the rollback state machine with v1/v2r.
+  with the fallback boot log. A completed fallback boot has already printed
+  every boot-time line, so the re-wait is bounded by a 10 s settle timeout
+  (`FALLBACK_SETTLE_TIMEOUT_S`) instead of the full restart timeout; the
+  missing line still raises `FallbackBootMissed`. Ordinary tests do not catch
+  that failure, so a firmware that never prints the expected line fails; only
+  test_rollback catches it for the known emulator false rollback, after
+  checking that the fallback boot really runs the rolled-back app0 image, and
+  then retries the update. `test_rollback` also carries a wall-clock budget
+  shorter than the 600 s CTest timeout, so an overloaded run reports its own
+  failure (and stops QEMU) before CTest kills the test. A crashed first boot
+  of an updated image also makes the bootloader roll back correctly (the
+  image never marked itself valid): the fixture-based tests run on a
+  rollback-disabled base image, while test_rollback exercises the rollback
+  state machine with v1/v2r.
 - Prerequisites: the ESP-IDF checkout and the tools directory the build
   resolves or installs itself (`SPEC-001-10`); QEMU is the `qemu-xtensa`
   `on_request` tool of that installation and is added by the build when it is
@@ -220,7 +226,7 @@ device keeps serving, `REQ-003-04`).
 | QEMU-04 | Key commands | log in with the only key -> `key remove <own>` and `key clear yes` **refused**; add an Ed25519 key -> log in with it -> remove the previously used key (allowed) -> the original key is rejected afterwards; with a parallel console session authenticated with key B, a command session authenticated with key A removes B (allowed), cannot remove A, and `key clear yes` removes B while keeping A | `REQ-004-05/06`, `REQ-003-05` |
 | QEMU-05 | scp -> OTA | `scp` the v2 image -> OTA write, `set_boot_partition`, reboot into v2 (version `v2-test` read from UART0) | `REQ-006-01/02/03/04` |
 | QEMU-06 | Corrupt image + wrong path | `scp` a truncated/garbage image -> `esp_ota_abort()`, v1 keeps running; `scp` to a path other than `/firmware.bin` -> rejected before any bytes are written | `REQ-006-01/03` |
-| QEMU-07 | Rollback | boot v2r (`CONFIG_APP_MARK_VALID_DISABLE=y`, logged loudly) -> bootloader rolls back to v1 (rollback lines in the boot log) | `REQ-006-04`, `REQ-002-05` |
+| QEMU-07 | Rollback | boot v2r (`CONFIG_APP_MARK_VALID_DISABLE=y`, logged loudly) -> bootloader rolls back to v1 (rollback lines in the boot log); a false rollback on an emulator fallback boot is detected after the bounded 10 s settle re-wait and retried under a wall-clock budget below the CTest timeout | `REQ-006-04`, `REQ-002-05` |
 | QEMU-08 | eFuse sanity (optional, not pass/fail) | `idf.py qemu efuse-burn ...` / `--efuse-file` - future secure-boot configuration only | out of scope (`REQ-001-04`) |
 | QEMU-09 | Serial-bridge logic | first try `uart_set_loop_back()`; if the QEMU UART does not implement it, the stub transport (`CONFIG_APP_QEMU_TEST=y`) feeds the bridge via `qemu_uart_feed`; assert byte-exact round trip over the SSH channel (including Ctrl-C input), an interactive login (no exec command, PTY) opening the bridge, clean Ctrl-] termination, and input bytes before Ctrl-] in the same chunk ending the bridge cleanly without echo and reaching the stub UART2 TX (drained with `qemu_uart_tx`) | `REQ-003-04`, `REQ-005-01`, `REQ-008-02/04/06` |
 | QEMU-10 | Fan mode + setting (`CONFIG_APP_FAN_ENABLE=n` build) | fresh image: `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` -> restart -> `open`/`30`/`nvs`; `fan 900` -> restart -> `closed`/`fan_setpoint_rpm: 900`; `fan off` + restart -> the **stored** mode again; `fan duty 0` rejected; `fan duty 99` clamped to 90 with the applied value reported | `REQ-009-06/07` |
