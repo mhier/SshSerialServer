@@ -18,10 +18,9 @@
 
 namespace {
 
-/* Largest unexpanded help text the renderer emits: the content capacity of
- * the former 1792 B scratch buffer (one byte reserved for its NUL
- * terminator). The CRLF form is at most twice this and still fits the
- * session's 4096 B output staging buffer (SPEC-006). */
+/* Largest unexpanded help text the renderer emits; segments that would
+ * exceed this budget are dropped. The CRLF form is at most twice this and
+ * still fits the session's 4096 B output staging buffer (SPEC-006). */
 constexpr std::size_t kHelpMaxBytes = 1791;
 
 /* Bounded stack chunk handed to the channel; a newline expands to at most two
@@ -31,8 +30,8 @@ constexpr std::size_t kHelpChunkBytes = 128;
 
 /* Streams the help text into the channel's output staging buffer without a
  * module-scope scratch buffer or an extra full copy. All input is
- * length-aware over string_view; like the former single-buffer append, a
- * segment is emitted only when it fits entirely within the maximum. */
+ * length-aware over string_view; a segment is emitted only when it fits
+ * entirely within kHelpMaxBytes. */
 class HelpStream {
 public:
     HelpStream(util::SshChannel &ch, bool crlf) : ch_(ch), crlf_(crlf) {}
