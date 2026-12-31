@@ -64,8 +64,10 @@ util::Result fan_set_closed(std::optional<std::int32_t> rpm);
 util::Result fan_set_open(std::optional<int> pct);
 
 /* Runtime only, never persisted (REQ-009-06, NFR-000-03); on resumes the
- * stored setting. With CONFIG_APP_FAN_ENABLE=n the drive calls report "fan
- * drive disabled in this build" while the setting is still accepted,
- * persisted and reported (REQ-009-07). */
+ * stored setting. off reports an error when duty 0 cannot be applied yet; the
+ * drive is already disabled and the control loop retries duty 0. With
+ * CONFIG_APP_FAN_ENABLE=n the drive calls report "fan drive disabled in this
+ * build" while the setting is still accepted, persisted and reported
+ * (REQ-009-07). */
 util::Result fan_drive_on();
 util::Result fan_drive_off();

@@ -95,7 +95,7 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 | `fan <rpm>` / `fan auto [<rpm>]` | optional RPM | closed loop, given or stored setpoint; persisted; out of 100...5000 (Kconfig bounds) rejected | 0 / non-zero | SPEC-011 |
 | `fan duty <pct>` / `fan open [<pct>]` | optional integer percent | open loop fixed duty; persisted; clamped to `CONFIG_APP_FAN_DUTY_MIN/MAX` (defaults 5...90) with the applied value reported; `duty 0` rejected (use `fan off`) | 0 / non-zero | SPEC-011 |
 | `fan on` | none | re-enable drive from the stored setting (not persisted) | 0 | SPEC-011 |
-| `fan off` | none | duty 0, drive stopped (runtime only, never persisted) | 0 | SPEC-011 |
+| `fan off` | none | duty 0, drive stopped (runtime only, never persisted); non-zero when the duty update fails or is deferred (drive still disabled and retried) | 0 / non-zero | SPEC-011 |
 | `key list` | none | index / origin / type / comment / `SHA256:` table (`REQ-004-05`) | 0 | SPEC-005 |
 | `key add <line>` | rest of command = authorized_keys line | validate, reject duplicates, store; surrounding quotes stripped (ssh CLI quoting) | 0 / non-zero with reason | SPEC-005 |
 | `key remove <index or SHA256:fp>` | index or fingerprint | remove any key; refuse the session's own key (`REQ-004-06`) | 0 / non-zero | SPEC-005 |

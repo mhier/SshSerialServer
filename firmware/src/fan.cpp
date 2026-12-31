@@ -261,18 +261,33 @@ void tacho_drain_edges()
  * ledc_channel_config() in fan_hw_init(). */
 int s_applied_duty = 0;
 
-void fan_drive_apply(int duty_pct)
+/* True when the requested duty is active (already applied or written now);
+ * false when the write failed or had to be deferred, so the caller retries
+ * (SPEC-011). */
+bool fan_drive_apply(int duty_pct)
 {
     /* Redundant writes are skipped; while the previous duty update is still
      * pending the call is deferred to the next call instead of entering the
      * unbounded wait in ledc_update_duty() (ledc_duty_update_pending()). */
-    if (duty_pct == s_applied_duty || ledc_duty_update_pending()) {
-        return;
+    if (duty_pct == s_applied_duty) {
+        return true;
     }
-    ledc_set_duty(kLedcMode, kLedcChannel,
-                  fan_core::duty_to_ledc(duty_pct, config::kFanPwmDutyBits));
-    ledc_update_duty(kLedcMode, kLedcChannel);
+    if (ledc_duty_update_pending()) {
+        return false;
+    }
+    const esp_err_t set = ledc_set_duty(
+        kLedcMode, kLedcChannel, fan_core::duty_to_ledc(duty_pct, config::kFanPwmDutyBits));
+    if (set != ESP_OK) {
+        ESP_LOGE(TAG, "ledc_set_duty(%d%%) failed: %s", duty_pct, esp_err_to_name(set));
+        return false;
+    }
+    const esp_err_t update = ledc_update_duty(kLedcMode, kLedcChannel);
+    if (update != ESP_OK) {
+        ESP_LOGE(TAG, "ledc_update_duty(%d%%) failed: %s", duty_pct, esp_err_to_name(update));
+        return false;
+    }
     s_applied_duty = duty_pct;
+    return true;
 }
 
 /* --- NVS record (REQ-009-06) ------------------------------------------------ */
@@ -422,12 +437,18 @@ void fan_task(void *)
                 fan_core::step(s_core, s_cfg, setting_mode(), s_setting.setpoint_rpm,
                                s_setting.duty_pct, rpm, hz, config::kFanWindowMs);
             }
-            /* Also when the drive is off: a deferred duty update is retried
-             * here, so `fan off` cannot be lost (SPEC-011). */
-            fan_drive_apply(drive_on ? s_core.applied_duty_pct : 0);
+            /* Also when the drive is off: a deferred or failed duty update is
+             * retried here, so `fan off` cannot be lost (SPEC-011). */
+            const bool applied = fan_drive_apply(drive_on ? s_core.applied_duty_pct : 0);
             now_state = s_core.state;
-            live.state = drive_on ? static_cast<FanDriveState>(s_core.state) : FanDriveState::Off;
-            live.duty_pct = drive_on ? static_cast<std::uint8_t>(s_core.applied_duty_pct) : 0;
+            if (drive_on) {
+                live.state = static_cast<FanDriveState>(s_core.state);
+            } else {
+                /* Do not report Off while duty 0 is still only pending/failed:
+                 * the last applied duty is still on the output. */
+                live.state = applied ? FanDriveState::Off : FanDriveState::Running;
+            }
+            live.duty_pct = static_cast<std::uint8_t>(s_applied_duty);
             s_live = live;
             give_lock();
         } else {
@@ -703,8 +724,13 @@ util::Result fan_drive_off()
     }
     s_drive_enabled = false;
     fan_core::stop_drive(s_core); /* duty 0; runtime only, never persisted */
-    fan_drive_apply(0);           /* keep the timer running for an instant restart */
+    /* Keep the timer running for an instant restart. On failure the drive is
+     * already disabled, so the control loop retries duty 0 every iteration. */
+    const bool applied = fan_drive_apply(0);
     give_lock();
+    if (!applied) {
+        return {util::ResultCode::ErrStorage, "fan drive stop failed; retrying"};
+    }
     return {util::ResultCode::Ok, "fan drive stopped"};
 #endif
 }

@@ -50,6 +50,8 @@ while the setting is still accepted, persisted and reported.
   (`REQ-009-03/06`); persist mode `open` + duty; soft start.
 - `Result fan_drive_on()` / `Result fan_drive_off()` - runtime only, never
   persisted (`REQ-009-06`, `NFR-000-03`); `on` resumes the stored setting.
+  `off` reports an error when duty 0 cannot be applied yet; the drive is
+  already disabled and the control loop keeps retrying duty 0 (fail-safe).
 - Every public setter takes the module mutex for validation and the runtime
   state update; the control task reads setting and drive flag, steps the PI
   loop, applies the duty and publishes the live state in one locked section,
@@ -134,7 +136,10 @@ Rationale: protect L1 (1 mH) and the BD136/BAT54C path from inrush
   before the driver configures it, and `fan_drive_apply()` skips an update
   while `conf1.duty_start` is still set (and skips unchanged duties); the
   next call retries, including from the 100 ms loop while the drive is off,
-  so a deferred `fan off` is not lost.
+  so a deferred `fan off` is not lost. It checks both `ledc_set_duty()` and
+  `ledc_update_duty()` and records the applied duty only after both succeed,
+  so a failed write is retried as well; the live state reports the last
+  applied duty and stays `running` rather than `off` until duty 0 is applied.
 - Tacho: IO13 (`CONFIG_APP_FAN_TACHO_GPIO`), PCNT hardware counter with
   both edge actions increasing and a 1 us hardware glitch filter. A periodic
   `esp_timer` poll (`CONFIG_APP_FAN_TACHO_POLL_US`, default 1 ms) reads and
