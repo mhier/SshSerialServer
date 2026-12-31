@@ -149,9 +149,17 @@ FanSetting default_setting_snapshot()
 
 FanLiveState default_live_snapshot()
 {
-    FanLiveState s = {};
-    s.state = FanDriveState::Off;
-    return s;
+    return {};
+}
+
+/* Publish the safe live snapshot (off, duty 0) under s_mutex. Used on the
+ * unavailable initialisation paths before readiness is published (CR-09). */
+void publish_safe_live()
+{
+    if (take_lock()) {
+        s_live = default_live_snapshot();
+        give_lock();
+    }
 }
 
 /* --- Hardware (REQ-009-01/02) ---------------------------------------------- */
@@ -589,6 +597,7 @@ esp_err_t fan_init()
     if (!fan_hw_init()) {
         /* Boot step 6 is warning-only: the SSH server must stay reachable. */
         ESP_LOGW(TAG, "fan hardware init failed; fan control unavailable");
+        publish_safe_live();
         publish_ready();
         return ESP_OK;
     }
@@ -607,6 +616,7 @@ esp_err_t fan_init()
         }
         fan_drive_apply(0);
         s_hw_ok = false;
+        publish_safe_live();
         publish_ready();
         return ESP_OK;
     }

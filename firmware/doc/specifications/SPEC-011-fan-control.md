@@ -18,9 +18,10 @@ safe state (duty 0) and starts the task only when
 `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
 If the hardware initialisation or the task creation fails, boot continues
 (warning-only), the output stays in the safe state (duty 0), the tacho poll
-timer is not left running, and the drive is reported as unavailable:
-`fan_drive_on()`/`fan_drive_off()` reject with "fan hardware unavailable"
-while the setting is still accepted, persisted and reported.
+timer is not left running, the live snapshot reports `off` at duty 0, and the
+drive is reported as unavailable: `fan_drive_on()`/`fan_drive_off()` reject
+with "fan hardware unavailable" while the setting is still accepted,
+persisted and reported.
 
 Module readiness (`s_ready`, atomic bool) is published with release ordering
 at the end of `fan_init()` only after the setting is loaded and published

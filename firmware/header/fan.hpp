@@ -35,12 +35,13 @@ struct FanSetting {
     FanSettingSource source;      /* nvs/default */
 };
 
-/* Live drive state snapshot (mutex-guarded). */
+/* Live drive state snapshot (mutex-guarded). The member defaults make a
+ * zero-initialised snapshot safe: off at duty 0, not running. */
 struct FanLiveState {
-    FanDriveState state;
-    std::uint8_t duty_pct;        /* live commanded duty */
-    std::int32_t rpm;             /* last tacho measurement */
-    std::uint16_t tacho_hz;
+    FanDriveState state = FanDriveState::Off;
+    std::uint8_t duty_pct = 0;    /* live commanded duty */
+    std::int32_t rpm = 0;         /* last tacho measurement */
+    std::uint16_t tacho_hz = 0;
 };
 
 /* Load the persisted setting (invalid/unreadable -> defaults + log, never
@@ -50,8 +51,8 @@ struct FanLiveState {
  * setting is loaded and published and the task exists; every public entry
  * point acquire-checks it before touching the mutex or guarded state. Before
  * readiness, fan_setting()/fan_live_state() return safe default snapshots
- * (open loop, source default, state off) and the setters and drive calls
- * report "fan control unavailable". */
+ * (open loop, source default; live state off, duty 0) and the setters and
+ * drive calls report "fan control unavailable". */
 esp_err_t fan_init();
 
 FanSetting fan_setting();
