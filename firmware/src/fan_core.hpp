@@ -6,6 +6,7 @@
  * (SPEC-012) exercise it without any target. */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace fan_core {
@@ -189,6 +190,78 @@ inline std::uint32_t duty_to_ledc(int duty_pct, int duty_bits)
     }
     return static_cast<std::uint32_t>(
         (static_cast<std::uint64_t>(duty_pct) * full) / 100u);
+}
+
+/* --- Persisted setting record (REQ-009-06) ---------------------------------
+ * One versioned record: [u32 version = 1][u8 mode][u8 duty_pct]
+ * [u16 setpoint_rpm], all little-endian. The duty and the setpoint are
+ * validated against the configured operating band - the same
+ * CONFIG_APP_FAN_DUTY_MIN/MAX and CONFIG_APP_FAN_RPM_MIN/MAX bounds the
+ * setters enforce - so a record written by another configuration, or a
+ * corrupted one, can never load an operating point the setters would reject.
+ * Such a record is rejected as a whole and the module falls back to the
+ * Kconfig defaults (REQ-009-06). */
+
+inline constexpr std::uint32_t kSettingRecordVersion = 1;
+inline constexpr std::size_t kSettingRecordSize = 8;
+
+struct SettingRecord {
+    Mode mode;
+    int duty_pct;
+    std::int32_t setpoint_rpm;
+};
+
+/* Operating band a persisted setting must lie in. */
+struct SettingBounds {
+    int duty_min;
+    int duty_max;
+    std::int32_t rpm_min;
+    std::int32_t rpm_max;
+};
+
+inline void encode_setting_record(const SettingRecord &record,
+                                  std::uint8_t out[kSettingRecordSize])
+{
+    out[0] = static_cast<std::uint8_t>(kSettingRecordVersion & 0xFFu);
+    out[1] = static_cast<std::uint8_t>((kSettingRecordVersion >> 8) & 0xFFu);
+    out[2] = static_cast<std::uint8_t>((kSettingRecordVersion >> 16) & 0xFFu);
+    out[3] = static_cast<std::uint8_t>((kSettingRecordVersion >> 24) & 0xFFu);
+    out[4] = (record.mode == Mode::Closed) ? 1 : 0;
+    out[5] = static_cast<std::uint8_t>(record.duty_pct);
+    out[6] = static_cast<std::uint8_t>(record.setpoint_rpm & 0xFF);
+    out[7] = static_cast<std::uint8_t>((record.setpoint_rpm >> 8) & 0xFF);
+}
+
+/* Reject a wrong length, an unknown version, an invalid mode, or a duty /
+ * setpoint outside `bounds`; `out` is written only on success. */
+inline bool decode_setting_record(const std::uint8_t *in, std::size_t len,
+                                  const SettingBounds &bounds, SettingRecord &out)
+{
+    if (in == nullptr || len != kSettingRecordSize) {
+        return false;
+    }
+    const std::uint32_t version = static_cast<std::uint32_t>(in[0]) |
+                                  (static_cast<std::uint32_t>(in[1]) << 8) |
+                                  (static_cast<std::uint32_t>(in[2]) << 16) |
+                                  (static_cast<std::uint32_t>(in[3]) << 24);
+    if (version != kSettingRecordVersion || in[4] > 1) {
+        return false;
+    }
+    const int duty = static_cast<int>(in[5]);
+    if (duty < bounds.duty_min || duty > bounds.duty_max) {
+        return false;
+    }
+    const std::uint16_t raw_setpoint = static_cast<std::uint16_t>(in[6] | (in[7] << 8));
+    const std::int32_t setpoint = (raw_setpoint <= 0x7FFFu)
+                                      ? static_cast<std::int32_t>(raw_setpoint)
+                                      : static_cast<std::int32_t>(raw_setpoint) - 65536;
+    if (setpoint < bounds.rpm_min || setpoint > bounds.rpm_max) {
+        return false;
+    }
+    out.mode = (in[4] == 1) ? Mode::Closed : Mode::Open;
+    out.duty_pct = duty;
+    out.setpoint_rpm = setpoint;
+    return true;
 }
 
 /* --- Events ---------------------------------------------------------------- */

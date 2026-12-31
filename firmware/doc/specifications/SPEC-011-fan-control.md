@@ -158,16 +158,26 @@ subscribed; never blocks the SSH task (`REQ-009-07`, `SPEC-002`).
 ## NVS record (`REQ-009-06`)
 
 Namespace `fanconf`, one versioned record:
-`[u32 version = 1][u8 mode][u8 duty_pct][u16 setpoint_rpm]`. Committed on
+`[u32 version = 1][u8 mode][u8 duty_pct][u16 setpoint_rpm]`, encoded and
+decoded by the pure codec in `src/fan_core.hpp`. Committed on
 every accepted change, but NVS is written only when the value actually
 changes (write policy, `REQ-009-06`); the write is synchronous and its result
 is reported - a failed store is an error, the new setting still applies at
 runtime. The runtime update is published first and the store runs outside the
 control-state mutex, so a flash write cannot stall the control loop. An
 unreadable/invalid record is treated as no stored setting (defaults: open
-loop, 50 %) and logged; it must not prevent boot. The record
-survives reboot, power loss and OTA (NVS untouched by OTA). `fan off` is
-never persisted: after a reboot the stored mode runs again (`NFR-000-03`).
+loop at `CONFIG_APP_FAN_DEFAULT_DUTY_PCT`, default 50 %, source `default`)
+and logged; it must not prevent boot. Invalid covers a wrong record length,
+an unknown version, an invalid mode and a duty or setpoint outside the active
+configured bounds: the decode validates against
+`CONFIG_APP_FAN_DUTY_MIN/MAX` and `CONFIG_APP_FAN_RPM_MIN/MAX` - the same
+bounds `fan_set_open` and `fan_set_closed` enforce - so a record written by
+another configuration cannot load an operating point the setters would
+reject. The Kconfig defaults are clamped into the same band, so an
+inconsistent Kconfig combination still yields a valid, fail-safe default.
+The record survives reboot, power loss and OTA (NVS untouched by OTA).
+`fan off` is never persisted: after a reboot the stored mode runs again
+(`NFR-000-03`).
 
 ## Tests
 
@@ -177,7 +187,10 @@ never persisted: after a reboot the stored mode runs again (`NFR-000-03`).
   asymmetry averaged, glitch filter, signal timeout, gap restart), soft-start
   ramp shape (monotonic 0 -> operating point, exempt minimum, interruption),
   stall/retry FSM (detect -> duty 0 -> wait -> restart, unbounded; open-loop
-  no-action), clamps and applied-value reporting, setpoint bounds.
+  no-action), clamps and applied-value reporting, setpoint bounds, NVS
+  setting record codec (round trip of the documented layout; wrong length,
+  unknown version, invalid mode and duty/setpoint outside the configured
+  bounds rejected, the bounds themselves accepted).
 - QEMU-02/QEMU-10 (first-boot default open/50/`default`; `fan duty 30` ->
   restart -> open/30/`nvs`; `fan 900` -> restart -> closed/900; `fan off` +
   restart -> stored mode again; `fan duty 0` rejected; `fan duty 99` clamped

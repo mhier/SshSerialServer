@@ -39,10 +39,8 @@ constexpr ledc_mode_t kLedcMode = LEDC_LOW_SPEED_MODE;
 constexpr ledc_timer_t kLedcTimer = LEDC_TIMER_0;
 constexpr ledc_channel_t kLedcChannel = LEDC_CHANNEL_0;
 
-/* NVS record (REQ-009-06): [u32 version = 1][u8 mode][u8 duty_pct]
- * [u16 setpoint_rpm], all little-endian, one versioned record. */
-constexpr std::uint32_t kRecordVersion = 1;
-constexpr std::size_t kRecordSize = 4 + 1 + 1 + 2;
+/* NVS record (REQ-009-06): the layout lives in src/fan_core.hpp, which also
+ * holds the decode validation. */
 constexpr const char *kRecordName = "conf";
 
 StackType_t s_task_stack[kTaskStackBytes / sizeof(StackType_t)];
@@ -279,41 +277,38 @@ void fan_drive_apply(int duty_pct)
 
 /* --- NVS record (REQ-009-06) ------------------------------------------------ */
 
-void encode_record(std::uint8_t out[kRecordSize], const FanSetting &s)
+void encode_record(std::uint8_t out[fan_core::kSettingRecordSize], const FanSetting &s)
 {
-    out[0] = kRecordVersion & 0xFF;
-    out[1] = (kRecordVersion >> 8) & 0xFF;
-    out[2] = (kRecordVersion >> 16) & 0xFF;
-    out[3] = (kRecordVersion >> 24) & 0xFF;
-    out[4] = (s.mode == FanMode::Closed) ? 1 : 0;
-    out[5] = static_cast<std::uint8_t>(s.duty_pct);
-    out[6] = static_cast<std::uint8_t>(s.setpoint_rpm & 0xFF);
-    out[7] = static_cast<std::uint8_t>((s.setpoint_rpm >> 8) & 0xFF);
+    const fan_core::SettingRecord record = {
+        .mode = (s.mode == FanMode::Closed) ? fan_core::Mode::Closed : fan_core::Mode::Open,
+        .duty_pct = s.duty_pct,
+        .setpoint_rpm = s.setpoint_rpm,
+    };
+    fan_core::encode_setting_record(record, out);
+}
+
+/* The active operating band: the same configured bounds the setters enforce
+ * (fan_set_open, fan_set_closed), so a record written under another
+ * configuration - or corrupted - is treated as no stored setting. */
+fan_core::SettingBounds active_setting_bounds()
+{
+    return {
+        .duty_min = config::kFanDutyMin,
+        .duty_max = config::kFanDutyMax,
+        .rpm_min = config::kFanRpmMin,
+        .rpm_max = config::kFanRpmMax,
+    };
 }
 
 bool decode_record(const std::uint8_t *in, std::size_t len, FanSetting &out)
 {
-    if (len != kRecordSize) {
+    fan_core::SettingRecord record = {};
+    if (!fan_core::decode_setting_record(in, len, active_setting_bounds(), record)) {
         return false;
     }
-    const std::uint32_t version = static_cast<std::uint32_t>(in[0]) |
-                                  (static_cast<std::uint32_t>(in[1]) << 8) |
-                                  (static_cast<std::uint32_t>(in[2]) << 16) |
-                                  (static_cast<std::uint32_t>(in[3]) << 24);
-    if (version != kRecordVersion) {
-        return false;
-    }
-    const std::uint8_t mode = in[4];
-    if (mode > 1) {
-        return false;
-    }
-    const std::uint8_t duty = in[5];
-    if (duty < 1 || duty > 100) {
-        return false;
-    }
-    out.mode = (mode == 1) ? FanMode::Closed : FanMode::Open;
-    out.duty_pct = duty;
-    out.setpoint_rpm = static_cast<std::int16_t>(in[6] | (in[7] << 8));
+    out.mode = (record.mode == fan_core::Mode::Closed) ? FanMode::Closed : FanMode::Open;
+    out.duty_pct = static_cast<std::uint8_t>(record.duty_pct);
+    out.setpoint_rpm = record.setpoint_rpm;
     out.source = FanSettingSource::Nvs;
     return true;
 }
@@ -322,7 +317,7 @@ void load_setting()
 {
     nvs_handle_t handle = 0;
     if (nvs_open(config::kFanNamespace, NVS_READONLY, &handle) == ESP_OK) {
-        std::uint8_t buf[kRecordSize];
+        std::uint8_t buf[fan_core::kSettingRecordSize];
         std::size_t len = sizeof(buf);
         if (nvs_get_blob(handle, kRecordName, buf, &len) == ESP_OK && decode_record(buf, len, s_setting)) {
             ESP_LOGI(TAG, "loaded fan setting: %s duty %u%% / setpoint %d RPM (nvs)",
@@ -333,16 +328,33 @@ void load_setting()
             return;
         }
         nvs_close(handle);
-        ESP_LOGW(TAG, "fan setting record invalid; using defaults");
+        ESP_LOGW(TAG, "fan setting record invalid or out of range; using defaults");
     }
 
     /* Defaults (first boot): open loop at CONFIG_APP_FAN_DEFAULT_DUTY_PCT
-     * percent (REQ-009, 2026-12-12 decision); closed-loop default setpoint. */
+     * percent (REQ-009, 2026-12-12 decision); closed-loop default setpoint.
+     * Both are clamped into the configured operating band, so an inconsistent
+     * Kconfig combination still yields a setting the setters accept. */
+    const fan_core::SettingBounds bounds = active_setting_bounds();
+    int duty = config::kFanDefaultDutyPct;
+    if (duty < bounds.duty_min) {
+        duty = bounds.duty_min;
+    }
+    if (duty > bounds.duty_max) {
+        duty = bounds.duty_max;
+    }
+    std::int32_t setpoint = config::kFanDefaultSetpointRpm;
+    if (setpoint < bounds.rpm_min) {
+        setpoint = bounds.rpm_min;
+    }
+    if (setpoint > bounds.rpm_max) {
+        setpoint = bounds.rpm_max;
+    }
     s_setting = {};
     s_setting.mode = (std::strcmp(config::kFanDefaultMode, "closed") == 0) ? FanMode::Closed
                                                                            : FanMode::Open;
-    s_setting.duty_pct = static_cast<std::uint8_t>(config::kFanDefaultDutyPct);
-    s_setting.setpoint_rpm = config::kFanDefaultSetpointRpm;
+    s_setting.duty_pct = static_cast<std::uint8_t>(duty);
+    s_setting.setpoint_rpm = setpoint;
     s_setting.source = FanSettingSource::Default;
     ESP_LOGI(TAG, "fan setting default: %s duty %u%% / setpoint %d RPM",
              s_setting.mode == FanMode::Closed ? "closed" : "open",
@@ -362,7 +374,7 @@ bool persist_setting(const FanSetting &setting)
         ESP_LOGE(TAG, "nvs_open(%s) failed", config::kFanNamespace);
         return false;
     }
-    std::uint8_t buf[kRecordSize];
+    std::uint8_t buf[fan_core::kSettingRecordSize];
     encode_record(buf, setting);
     const esp_err_t err = nvs_set_blob(handle, kRecordName, buf, sizeof(buf));
     const esp_err_t commit = (err == ESP_OK) ? nvs_commit(handle) : err;

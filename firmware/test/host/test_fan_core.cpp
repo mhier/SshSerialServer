@@ -1,5 +1,7 @@
 /* test_fan_core.cpp - host unit tests for the pure fan control law
  * (src/fan_core.hpp). Vectors per SPEC-012; requirement IDs per REQ-012-04. */
+#include <array>
+
 #include "catch.hpp"
 #include "fan_core.hpp"
 
@@ -44,6 +46,38 @@ fan_core::State running_closed(std::int32_t setpoint, float integrator)
     s.state = fan_core::DriveState::Running;
     s.ramp_active = false;
     return s;
+}
+
+/* The operating band the test configuration enforces (the setters use the
+ * same CONFIG_APP_FAN_DUTY_MIN/MAX and CONFIG_APP_FAN_RPM_MIN/MAX bounds). */
+fan_core::SettingBounds test_bounds()
+{
+    const auto cfg = test_config();
+    return {
+        .duty_min = cfg.duty_min,
+        .duty_max = cfg.duty_max,
+        .rpm_min = cfg.rpm_min,
+        .rpm_max = cfg.rpm_max,
+    };
+}
+
+/* Build a record from explicit fields in the documented little-endian layout
+ * (not through the encoder), so malformed records can be constructed too. */
+std::array<std::uint8_t, fan_core::kSettingRecordSize> make_record(std::uint32_t version,
+                                                                   std::uint8_t mode,
+                                                                   std::uint8_t duty,
+                                                                   std::uint16_t setpoint)
+{
+    return {
+        static_cast<std::uint8_t>(version & 0xFFu),
+        static_cast<std::uint8_t>((version >> 8) & 0xFFu),
+        static_cast<std::uint8_t>((version >> 16) & 0xFFu),
+        static_cast<std::uint8_t>((version >> 24) & 0xFFu),
+        mode,
+        duty,
+        static_cast<std::uint8_t>(setpoint & 0xFFu),
+        static_cast<std::uint8_t>((setpoint >> 8) & 0xFFu),
+    };
 }
 
 } /* anonymous namespace */
@@ -375,4 +409,122 @@ TEST_CASE("fan: setpoint bounds are honoured by the caller contract",
     auto s2 = running_closed(5000, 5.0f); /* upper bound */
     fan_core::step(s2, cfg, fan_core::Mode::Closed, 5000, 50, 0, 0, 100);
     REQUIRE(s2.applied_duty_pct <= 90);
+}
+
+TEST_CASE("fan: persisted setting record round trip", "[REQ-009-06][REQ-012-04]")
+{
+    const auto bounds = test_bounds();
+    std::uint8_t buf[fan_core::kSettingRecordSize] = {};
+    fan_core::SettingRecord decoded = {};
+
+    /* The encoded bytes are the documented layout. */
+    const fan_core::SettingRecord open = {
+        .mode = fan_core::Mode::Open,
+        .duty_pct = 30,
+        .setpoint_rpm = 500,
+    };
+    fan_core::encode_setting_record(open, buf);
+    REQUIRE(buf[0] == 1); /* u32 version = 1, little-endian */
+    REQUIRE(buf[1] == 0);
+    REQUIRE(buf[2] == 0);
+    REQUIRE(buf[3] == 0);
+    REQUIRE(buf[4] == 0); /* mode open */
+    REQUIRE(buf[5] == 30);
+    REQUIRE(buf[6] == 0xF4); /* 500 little-endian */
+    REQUIRE(buf[7] == 0x01);
+    REQUIRE(fan_core::decode_setting_record(buf, sizeof(buf), bounds, decoded));
+    REQUIRE(decoded.mode == fan_core::Mode::Open);
+    REQUIRE(decoded.duty_pct == 30);
+    REQUIRE(decoded.setpoint_rpm == 500);
+
+    const fan_core::SettingRecord closed = {
+        .mode = fan_core::Mode::Closed,
+        .duty_pct = 90,
+        .setpoint_rpm = 1234,
+    };
+    fan_core::encode_setting_record(closed, buf);
+    REQUIRE(buf[4] == 1); /* mode closed */
+    REQUIRE(fan_core::decode_setting_record(buf, sizeof(buf), bounds, decoded));
+    REQUIRE(decoded.mode == fan_core::Mode::Closed);
+    REQUIRE(decoded.duty_pct == 90);
+    REQUIRE(decoded.setpoint_rpm == 1234);
+}
+
+TEST_CASE("fan: persisted setting record rejects malformed and out-of-range records",
+          "[REQ-009-06][REQ-012-04]")
+{
+    const auto bounds = test_bounds();
+    const auto record = [](std::uint8_t mode, std::uint8_t duty, std::uint16_t setpoint) {
+        return make_record(fan_core::kSettingRecordVersion, mode, duty, setpoint);
+    };
+    const auto decodes = [](const auto &rec, const fan_core::SettingBounds &band,
+                            fan_core::SettingRecord &out) {
+        return fan_core::decode_setting_record(rec.data(), rec.size(), band, out);
+    };
+    fan_core::SettingRecord decoded = {};
+
+    /* Reference record: closed loop, duty 30, setpoint 900. */
+    const auto ok = record(1, 30, 900);
+    REQUIRE(decodes(ok, bounds, decoded));
+    REQUIRE(decoded.mode == fan_core::Mode::Closed);
+    REQUIRE(decoded.duty_pct == 30);
+    REQUIRE(decoded.setpoint_rpm == 900);
+
+    /* Wrong length: truncated and over-long records, and no buffer at all. */
+    REQUIRE_FALSE(fan_core::decode_setting_record(ok.data(), ok.size() - 1, bounds, decoded));
+    std::array<std::uint8_t, fan_core::kSettingRecordSize + 1> longer = {};
+    for (std::size_t i = 0; i < ok.size(); ++i) {
+        longer[i] = ok[i];
+    }
+    REQUIRE_FALSE(
+        fan_core::decode_setting_record(longer.data(), longer.size(), bounds, decoded));
+    REQUIRE_FALSE(
+        fan_core::decode_setting_record(nullptr, fan_core::kSettingRecordSize, bounds, decoded));
+
+    /* Unknown version (0, 2) and an invalid mode (2). */
+    REQUIRE_FALSE(decodes(make_record(0, 1, 30, 900), bounds, decoded));
+    REQUIRE_FALSE(decodes(make_record(2, 1, 30, 900), bounds, decoded));
+    REQUIRE_FALSE(decodes(record(2, 30, 900), bounds, decoded));
+
+    /* Duty outside the configured band: 0 (never a persisted operating point),
+     * one below the minimum, one above the maximum. */
+    REQUIRE_FALSE(decodes(record(0, 0, 500), bounds, decoded));
+    REQUIRE_FALSE(decodes(record(0, 4, 500), bounds, decoded));
+    REQUIRE_FALSE(decodes(record(0, 91, 500), bounds, decoded));
+
+    /* Setpoint outside the configured band, including a negative one. */
+    REQUIRE_FALSE(decodes(record(1, 30, 99), bounds, decoded));
+    REQUIRE_FALSE(decodes(record(1, 30, 5001), bounds, decoded));
+    REQUIRE_FALSE(decodes(record(1, 30, 0xFFFF), bounds, decoded));
+
+    /* A rejected record leaves the output untouched. */
+    decoded = {.mode = fan_core::Mode::Closed, .duty_pct = 42, .setpoint_rpm = 777};
+    REQUIRE_FALSE(decodes(record(1, 30, 5001), bounds, decoded));
+    REQUIRE(decoded.mode == fan_core::Mode::Closed);
+    REQUIRE(decoded.duty_pct == 42);
+    REQUIRE(decoded.setpoint_rpm == 777);
+
+    /* The configured band is the active one, not fixed literals: the same
+     * record is accepted under one configuration and rejected under another
+     * (duty 1...50, setpoint 200...2000). */
+    const fan_core::SettingBounds narrow = {
+        .duty_min = 1,
+        .duty_max = 50,
+        .rpm_min = 200,
+        .rpm_max = 2000,
+    };
+    const auto duty60 = record(0, 60, 900);
+    REQUIRE(decodes(duty60, bounds, decoded));
+    REQUIRE_FALSE(decodes(duty60, narrow, decoded));
+    const auto rpm150 = record(1, 30, 150);
+    REQUIRE(decodes(rpm150, bounds, decoded));
+    REQUIRE_FALSE(decodes(rpm150, narrow, decoded));
+
+    /* The bounds themselves are accepted. */
+    REQUIRE(decodes(record(1, 1, 200), narrow, decoded));
+    REQUIRE(decoded.duty_pct == 1);
+    REQUIRE(decoded.setpoint_rpm == 200);
+    REQUIRE(decodes(record(0, 50, 2000), narrow, decoded));
+    REQUIRE(decoded.duty_pct == 50);
+    REQUIRE(decoded.setpoint_rpm == 2000);
 }
