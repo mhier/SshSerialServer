@@ -29,8 +29,10 @@ command waits) lives in the SSH connection entry, not in this module.
 
 - Internal: `util` (tokenising, `Result`), `keyring`, `hostkey`, `fan`,
   `rpi_control`, `serial_bridge`, `config`; `ssh_server` supplies the channel
-  abstraction. `ssh_help` reads the same command table as `ssh_commands`
-  (help cannot drift from the command set, `REQ-005-06`).
+  abstraction. `ssh_help` renders its help entries from the static command
+  table, which centralises the help text only; parsing and dispatch are
+  separate and must be kept synchronised manually with the table
+  (`REQ-005-06`).
 - The parser/dispatch core is ESP-IDF-free (host-testable): commands act
   through a small `SshChannel` abstraction (`write_stdout`, `write_stderr`,
   `is_eof`, `is_closed`, `read_input`, `stdout_room`) implemented over the
@@ -82,8 +84,9 @@ command waits) lives in the SSH connection entry, not in this module.
 
 ## Command table (the reference)
 
-One static table drives both dispatch and help generation. Verb matching is
-case-insensitive; surrounding/repeated whitespace is tolerated
+One static table centralises the help entries only; it does not drive parsing
+or dispatch, which must be kept synchronised manually with it. Verb matching
+is case-insensitive; surrounding/repeated whitespace is tolerated
 (`REQ-005-02`).
 
 | Verb (aliases) | Argument | Effect | Exit status | Spec |
