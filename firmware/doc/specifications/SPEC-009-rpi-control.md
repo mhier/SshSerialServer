@@ -39,10 +39,12 @@ reset releases the line (`REQ-007-01`, `REQ-007-08`).
 - `std::optional<SequenceHandle> rpi_restart()` - request the restart
   sequence; empty if one is already running (only one sequence at a time;
   a sequence can continue in the background after its client disconnected, so
-  a later command can still find it active). The command runs in the command
-  slot and holds it for the sequence duration (`REQ-003-05`).
+  a later command can still find it active). A value only signals that the
+  sequence started; it is a view of the single sequence, not a slot token.
+  The command runs in the command slot and holds it for the sequence duration
+  (`REQ-003-05`).
 - `std::optional<SequenceHandle> rpi_recovery()` - request the recovery
-  sequence.
+  sequence; same view/start semantics as `rpi_restart()`.
 - `esp_err_t rpi_boot_sel_set(bool asserted)` - apply the manual BOOT_SEL
   level immediately (`true` = asserted/drive low, `false` = released/drive
   high); no `RPI_PWR` action and no sequence handle. Returns `ESP_OK` on
@@ -55,23 +57,33 @@ reset releases the line (`REQ-007-01`, `REQ-007-08`).
   lock-free read, safe from the SSH task, including while a sequence drives
   the line.
 - `SequenceHandle`: `bool done()`, `bool timed_out()`, `bool gpio_failed()` -
-  atomic mirrors of the sequence state (written by the RPi task, read by the
-  SSH task without a barrier). The command-slot connection entry stores the
-  handle in its `CommandState`; the SSH event loop's 10 ms tick calls
-  `ssh_commands_step()`, which polls the handle and checks that the channel is
-  closed (`is_closed()`, not the half-close `is_eof()`) without blocking the
-  task (`REQ-007-04`, `SPEC-006`, `SPEC-007`). A half-closed channel still
-  receives the reply; only a closed channel or a dead connection lets the
-  sequence run in the background. The
-  command's reply is sent only after the sequence completes; the event loop
-  feeds the watchdog. A sequence whose GPIO writes failed completes with a
-  non-zero exit status and a `power sequence GPIO drive failed` error line
-  instead of the completion line; the timeout reply keeps its message and
-  adds the failure line when the safe-state writes failed too.
+  a stateless view of the module's single power sequence (there is only one
+  sequence slot, serialised by the single-sequence guard). A handle carries no
+  identity or per-slot storage: every handle, including a default-constructed
+  one, observes the same singleton status flags, and the methods are atomic
+  mirrors of the singleton sequence state (written by the RPi task, read by
+  the SSH task without a barrier). `done()` reports whether the singleton
+  sequence is inactive, `timed_out()` whether the last sequence was
+  force-stopped, and `gpio_failed()` whether a GPIO write of the current or
+  last sequence failed; the failure latch clears when the next sequence
+  starts. The command-slot connection entry stores a handle in its
+  `CommandState`; the SSH event loop's 10 ms tick calls `ssh_commands_step()`,
+  which polls the handle and checks that the channel is closed (`is_closed()`,
+  not the half-close `is_eof()`) without blocking the task (`REQ-007-04`,
+  `SPEC-006`, `SPEC-007`). A half-closed channel still receives the reply;
+  only a closed channel or a dead connection lets the sequence run in the
+  background. The command's reply is sent only after the sequence completes;
+  the event loop feeds the watchdog. A sequence whose GPIO writes failed
+  completes with a non-zero exit status and the
+  `power sequence GPIO drive failed` error line instead of the completion
+  line; the timeout reply keeps its message and adds the failure line when
+  the safe-state writes failed too.
 
-User contract: no exceptions; handles are value types into a static slot.
-`rpi_boot_sel_set` is synchronous and bounded (one GPIO write and at most
-one log line); `rpi_boot_sel_asserted` is a lock-free read.
+User contract: no exceptions; `SequenceHandle` is a stateless value-type view
+of the single sequence, so all handles report the same singleton status and
+the optional returned by `rpi_restart()`/`rpi_recovery()` only signals whether
+a sequence started. `rpi_boot_sel_set` is synchronous and bounded (one GPIO
+write and at most one log line); `rpi_boot_sel_asserted` is a lock-free read.
 
 ## Sequences (power-cycle form, `REQ-007-02/03` as revised 2026-12-12)
 

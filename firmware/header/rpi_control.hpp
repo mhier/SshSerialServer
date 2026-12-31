@@ -9,15 +9,16 @@
  * are driven before any other board function is initialised (REQ-007-01). */
 #pragma once
 
-#include <cstdint>
 #include <optional>
 
 #include "esp_err.h"
 
-/* Value type into the static sequence slot (no heap). The handle is an
- * opaque token: the command-slot connection entry stores it and the SSH event
- * loop polls done()/timed_out()/gpio_failed() on its 10 ms tick (REQ-007-04,
- * SPEC-006). The flags are atomic mirrors of the sequence state: written by
+/* Stateless view of the module's single power sequence (no heap). There is
+ * only one sequence at a time, so a handle carries no identity or per-slot
+ * state: every handle observes the same singleton status flags. The
+ * command-slot connection entry stores one and the SSH event loop polls
+ * done()/timed_out()/gpio_failed() on its 10 ms tick (REQ-007-04, SPEC-006).
+ * The flags are atomic mirrors of the singleton sequence state: written by
  * the RPi task, read by the SSH task without a barrier. */
 class SequenceHandle {
 public:
@@ -30,14 +31,6 @@ public:
      * states on timeout); the first failure stays latched until the next
      * sequence starts. The sequence still runs to completion. */
     bool gpio_failed() const;
-
-    SequenceHandle() = default;
-
-private:
-    friend std::optional<SequenceHandle> rpi_restart();
-    friend std::optional<SequenceHandle> rpi_recovery();
-    explicit SequenceHandle(std::uint8_t slot) : slot_(slot) {}
-    std::uint8_t slot_ = 0;
 };
 
 /* Drive RPI_PWR low (button released) and RPI_BOOT_SEL high (released;

@@ -41,12 +41,12 @@ StaticTask_t s_task_tcb;
 TaskHandle_t s_task = nullptr;
 bool s_ready = false;
 
-/* Atomic mirrors of the sequence state, read by the SSH task in the handle's
- * 10 ms poll loop while the RPi task writes them: a plain bool could be read
- * stale, making the SSH task wait for the full timeout though the sequence
- * finished. The slot state itself is task-internal: the SSH task writes it
- * before xTaskNotifyGive() (the notification is the synchronisation point),
- * the RPi task reads it after. */
+/* Atomic mirrors of the singleton sequence state, read by the SSH task in the
+ * handle's 10 ms poll loop while the RPi task writes them: a plain bool could
+ * be read stale, making the SSH task wait for the full timeout though the
+ * sequence finished. The sequence state itself is task-internal: the SSH task
+ * writes it before xTaskNotifyGive() (the notification is the synchronisation
+ * point), the RPi task reads it after. */
 std::atomic<bool> s_active{false};
 std::atomic<bool> s_timed_out{false};
 std::atomic<bool> s_gpio_failed{false};
@@ -295,7 +295,7 @@ std::optional<SequenceHandle> rpi_restart()
     s_gpio_failed.store(s_slot.state.gpio_failed, std::memory_order_release);
     s_active.store(true, std::memory_order_release);
     xTaskNotifyGive(s_task);
-    return SequenceHandle(0);
+    return SequenceHandle{};
 }
 
 std::optional<SequenceHandle> rpi_recovery()
@@ -312,5 +312,5 @@ std::optional<SequenceHandle> rpi_recovery()
     s_gpio_failed.store(s_slot.state.gpio_failed, std::memory_order_release);
     s_active.store(true, std::memory_order_release);
     xTaskNotifyGive(s_task);
-    return SequenceHandle(0);
+    return SequenceHandle{};
 }

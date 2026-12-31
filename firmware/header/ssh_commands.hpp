@@ -18,7 +18,7 @@
 /* Per-connection command state (SPEC-007): the RPi sequence a command is
  * waiting for, if any. Static storage in the SSH connection entry, no heap. */
 struct CommandState {
-    SequenceHandle sequence;       /* valid while waiting_sequence is set */
+    SequenceHandle sequence;       /* stateless view of the single power sequence */
     const char *sequence_kind = nullptr; /* "restart" or "recovery" */
     bool waiting_sequence = false;
 
