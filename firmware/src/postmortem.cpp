@@ -106,8 +106,15 @@ std::uint8_t parse_core_mask(const char *suffix)
 /* State of the message parser: esp_task_wdt_print_triggered_tasks() sends the
  * caption, then per failing task a "\n - " separator, the name and the CPU
  * suffix. */
+enum class Phase : std::uint8_t {
+    Caption,
+    Separator,
+    Name,
+    CpuSuffix,
+};
+
 struct MessageState {
-    std::uint8_t phase;  /* 0: caption, 1: separator, 2: name, 3: CPU suffix */
+    Phase phase;
     std::uint8_t stored; /* number of complete entries stored so far */
 };
 
@@ -116,24 +123,24 @@ void capture_message(void *opaque, const char *message)
     auto *state = static_cast<MessageState *>(opaque);
     postmortem::Record &record = s_capture.record;
     switch (state->phase) {
-    case 0:
-        state->phase = 1;
+    case Phase::Caption:
+        state->phase = Phase::Separator;
         break;
-    case 1:
-        state->phase = 2;
+    case Phase::Separator:
+        state->phase = Phase::Name;
         break;
-    case 2:
+    case Phase::Name:
         if (state->stored < postmortem::kMaxTasks) {
             copy_name(record.tasks[state->stored].name, message);
         }
-        state->phase = 3;
+        state->phase = Phase::CpuSuffix;
         break;
-    default:
+    case Phase::CpuSuffix:
         if (state->stored < postmortem::kMaxTasks) {
             record.tasks[state->stored].core_mask = parse_core_mask(message);
             ++state->stored;
         }
-        state->phase = 1;
+        state->phase = Phase::Separator;
         break;
     }
 }
@@ -166,7 +173,7 @@ extern "C" void esp_task_wdt_isr_user_handler(void)
         const char *name = (task != nullptr) ? pcTaskGetName(task) : "";
         copy_name(core == 0 ? record.running_core0 : record.running_core1, name);
     }
-    MessageState state = {0, 0};
+    MessageState state = {Phase::Caption, 0};
     int cpus_fail = 0;
     if (esp_task_wdt_print_triggered_tasks(&capture_message, &state, &cpus_fail) == ESP_OK) {
         record.failed_cores = static_cast<std::uint32_t>(cpus_fail);
