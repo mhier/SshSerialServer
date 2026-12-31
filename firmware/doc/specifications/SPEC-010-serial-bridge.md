@@ -68,14 +68,18 @@ client-direction escape.
   the bridge; no delay and bounded work: drain pending replay bytes into the
   session's output staging buffer (1 kB chunks while `stdout_room()` has
   room), drain the pending TX ring into UART2 without blocking, channel input
-  -> escape check -> pending TX ring (only while the ring has room), forward
-  ring -> output staging (only while `stdout_room()` has room), termination
-  check (`is_eof()`, which is true for a peer half-close as well as a gone or
-  dead channel), kill-request check. An escape or EOF is latched and reported
-  only once the pending TX ring has drained (channel input is not read after
-  the latch, so bytes after the escape are ignored); returns `Running` or the
-  termination reason (`Escape`, `Eof`, `Disconnect` when a channel write
-  fails, `UartError` when the UART write fails, `Killed`).
+  -> escape check -> pending TX ring (in bounded chunks while the ring has
+  room), forward ring -> output staging (only while `stdout_room()` has room),
+  termination check (`is_eof()`, which is true for a peer half-close as well
+  as a gone or dead channel), kill-request check. An escape is latched, stops
+  channel input reads (bytes after the escape are ignored) and is reported
+  once the pending TX ring has drained. EOF does not stop channel input reads:
+  the bridge keeps reading buffered channel bytes into the pending ring while
+  it has room and reports `Eof` only when the pending ring is empty and a
+  `read_input()` call returned 0 with EOF already indicated, so buffered
+  channel bytes are never discarded; returns `Running` or the termination
+  reason (`Escape`, `Eof`, `Disconnect` when a channel write fails,
+  `UartError` when the UART write fails, `Killed`).
 - `void bridge_end(BridgeEvent)` - discard any remaining pending TX bytes
   (the tail was already drained before `Escape` or `Eof`), detach from the
   forward path, release the bridge state, log `bridge closed (<reason>)` on
@@ -152,12 +156,17 @@ slot is unaffected (`REQ-003-05`).
   delays and does bounded work: drain pending replay bytes into the session's
   output staging buffer while `stdout_room()` has room, drain the pending TX
   ring to UART2, channel input -> scan for the escape -> append to the pending
-  TX ring -> drain again, forward ring -> output staging while `stdout_room()`
-  has room, peer half-close check (`is_eof()`), disconnect check, kill-request
-  check. An escape or EOF is latched and reported only once the pending TX
-  ring has drained: while the tail is queued the step keeps draining without
-  reading channel input, and bytes after the escape are ignored as before. The
-  SSH task feeds the watchdog every loop iteration. One-way latency <= 50 ms
+  TX ring -> drain again (the input read is bounded by the pending ring room
+  per step), forward ring -> output staging while `stdout_room()` has room,
+  peer half-close check (`is_eof()`), disconnect check, kill-request check. An
+  escape is latched, stops channel input reads (bytes after the escape are
+  ignored) and is reported only once the pending TX ring has drained. EOF does
+  not stop reading: `is_eof()` only indicates that the peer sent EOF while
+  wolfSSH may still buffer channel data, so the bridge keeps reading it into
+  the bounded pending ring while it has room and reports `Eof` only when the
+  pending ring is empty and a `read_input()` call returned 0 with EOF already
+  indicated, so buffered channel bytes are never discarded. The SSH task feeds
+  the watchdog every loop iteration. One-way latency <= 50 ms
   (`NFR-000-07`) also while a command session runs in parallel; no byte drops
   at 115200 sustained (pending TX ring + immediate drain, `REQ-008-01/08`).
   Accepted trade-off: during an scp upload the flash erase/write in the
@@ -173,16 +182,18 @@ slot is unaffected (`REQ-003-05`).
   is full, channel input is not read until the next step frees room: that is
   back-pressure on the channel, not a blocking wait in the shared event loop,
   and it preserves byte order. On escape or EOF the pending tail is drained
-  before the termination is reported, so no queued channel bytes are lost; on
-  the other terminations (disconnect, kill, UART error) bytes still queued in
-  the pending ring are discarded. The bridge never flushes UART2 and never
-  waits for TX completion.
+  before the termination is reported, so no queued channel bytes are lost; for
+  EOF the channel's already buffered input is drained first (read until
+  `read_input()` returns 0 with EOF indicated), so no buffered channel byte is
+  dropped either. On the other terminations (disconnect, kill, UART error)
+  bytes still queued in the pending ring are discarded. The bridge never
+  flushes UART2 and never waits for TX completion.
 - Escape: `CONFIG_APP_BRIDGE_ESCAPE` (default Ctrl-], 0x1D) is detected
   **only on channel -> UART2 input bytes** (2026-12-12 decision): replayed
   and live Pi output is never scanned, so a 0x1D inside the history simply
   displays and cannot end the session. On escape the bridge latches the
-  escape, stops reading channel input (bytes after the escape are ignored as
-  before) and terminates once the pending TX tail has drained, so bytes before
+  escape, stops reading channel input (bytes after the escape are ignored) and
+  terminates once the pending TX tail has drained, so bytes before
   the escape in the same chunk reach UART2 in order before the termination is
   reported; the session then exits like any finished exec command. Every
   other input byte, including Ctrl-C (0x03), is forwarded
@@ -192,9 +203,10 @@ slot is unaffected (`REQ-003-05`).
   the kill request (`console_session_kill()`); the next `bridge_step()`
   returns `Killed` immediately, discarding any pending TX tail and freeing the
   console slot (`REQ-003-05`, `REQ-005-02`, `REQ-008-04`).
-- Other terminations: peer half-close (`is_eof()`, reported once the pending
-  TX tail has drained), channel close/connection death (`is_closed()`), UART
-  error (`REQ-008-04`).
+- Other terminations: peer half-close (`is_eof()`; reading continues until
+  `read_input()` returns 0 with EOF indicated, then `Eof` is reported once the
+  pending TX tail has drained, so buffered channel bytes are not lost),
+  channel close/connection death (`is_closed()`), UART error (`REQ-008-04`).
 - Exit (`bridge_end()`): log `bridge closed (<reason>)` on UART0 (never
   UART2) with `escape`, `eof`, `disconnect`, `uart error` or `killed`; any
   pending TX tail was already drained before `escape`/`eof`, otherwise the

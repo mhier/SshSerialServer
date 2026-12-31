@@ -346,8 +346,8 @@ void uart_reader_task(void *)
  * in the same task, so a plain flag is enough. */
 bool s_active = false;         /* between bridge_begin() and bridge_end() */
 bool s_kill_requested = false;
-bool s_escape_pending = false; /* escape seen; wait for the TX tail to drain */
-bool s_eof_pending = false;    /* EOF seen; wait for the TX tail to drain */
+bool s_escape_pending = false; /* escape seen; stop reading, wait for TX drain */
+bool s_eof_seen = false;       /* EOF indicated; keep reading buffered input */
 std::size_t s_replay_offset = 0;
 std::size_t s_replay_len = 0;
 
@@ -544,7 +544,7 @@ bool bridge_begin(util::SshChannel &ch)
     }
     s_kill_requested = false;
     s_escape_pending = false;
-    s_eof_pending = false;
+    s_eof_seen = false;
     s_replay_offset = 0;
     tx_pending_reset();
 #if !CONFIG_APP_RPI_HISTORY_ENABLE
@@ -598,21 +598,30 @@ BridgeEvent bridge_step(util::SshChannel &ch)
     /* Channel input -> pending TX buffer -> UART2. The escape is detected only
      * on these bytes (2026-12-12 decision): replayed and live Pi output is
      * never scanned, so a 0x1D inside the history simply displays. Every other
-     * input byte, including Ctrl-C, is forwarded unchanged. Read only what the
-     * pending buffer can take: a full buffer is back-pressure and leaves the
-     * rest in the channel, preserving byte order. Once an escape or EOF is
-     * latched, channel input is not read again, so bytes after the escape are
-     * ignored as before; the termination is reported once the pending TX tail
-     * has drained. */
-    if (!s_escape_pending && !s_eof_pending) {
-        const std::size_t tx_room = tx_pending_room();
-        if (tx_room > 0) {
+     * input byte, including Ctrl-C, is forwarded unchanged. EOF does not stop
+     * reading: wolfSSH signals EOF while already buffered channel bytes remain
+     * readable, so input is read in bounded chunks while the pending buffer
+     * has room; only the escape latch stops further reads (bytes after the
+     * escape are ignored). A full pending buffer is back-pressure and leaves
+     * the rest in the channel, preserving byte order. */
+    if (ch.is_eof()) {
+        s_eof_seen = true;
+    }
+    bool input_exhausted = false;
+    if (!s_escape_pending) {
+        bool tx_pushed = false;
+        while (!s_escape_pending && tx_pending_room() > 0) {
             std::uint8_t in[kIoChunk];
             std::size_t cap = sizeof(in);
+            const std::size_t tx_room = tx_pending_room();
             if (cap > tx_room) {
                 cap = tx_room;
             }
             const std::size_t n = ch.read_input(in, cap);
+            if (n == 0) {
+                input_exhausted = true;
+                break;
+            }
             std::size_t forward = 0;
             while (forward < n && in[forward] != config::kBridgeEscape) {
                 ++forward;
@@ -621,13 +630,14 @@ BridgeEvent bridge_step(util::SshChannel &ch)
              * Pi. */
             if (forward > 0) {
                 tx_pending_push(in, forward);
-                if (!tx_pending_drain()) {
-                    return BridgeEvent::UartError;
-                }
+                tx_pushed = true;
             }
             if (forward < n) {
                 s_escape_pending = true;
             }
+        }
+        if (tx_pushed && !tx_pending_drain()) {
+            return BridgeEvent::UartError;
         }
     }
 
@@ -653,20 +663,21 @@ BridgeEvent bridge_step(util::SshChannel &ch)
         }
     }
 
-    /* Other terminations: channel close/EOF, SSH disconnect, kill request. The
-     * escape and EOF reasons are reported only after the pending TX tail has
-     * drained, so no queued channel bytes are lost. */
-    if (!s_eof_pending && ch.is_eof()) {
-        s_eof_pending = true;
-    }
-    if (s_escape_pending || s_eof_pending) {
+    /* Other terminations: channel close/EOF, SSH disconnect. An escape or EOF
+     * is reported only after the pending TX tail has drained; EOF additionally
+     * requires a read_input() call that returned 0 with EOF already indicated,
+     * so no buffered channel byte is discarded. */
+    if (s_escape_pending) {
         if (tx_pending_used() == 0) {
-            return s_escape_pending ? BridgeEvent::Escape : BridgeEvent::Eof;
+            return BridgeEvent::Escape;
         }
         return BridgeEvent::Running;
     }
-    if (s_kill_requested) {
-        return BridgeEvent::Killed;
+    if (s_eof_seen && input_exhausted) {
+        if (tx_pending_used() == 0) {
+            return BridgeEvent::Eof;
+        }
+        return BridgeEvent::Running;
     }
     return BridgeEvent::Running;
 }
@@ -683,7 +694,7 @@ void bridge_end(BridgeEvent reason)
     s_active = false;
     s_kill_requested = false;
     s_escape_pending = false;
-    s_eof_pending = false;
+    s_eof_seen = false;
     s_replay_offset = 0;
     s_replay_len = 0;
     /* Escape and EOF are only reported after the pending TX tail drained; on
