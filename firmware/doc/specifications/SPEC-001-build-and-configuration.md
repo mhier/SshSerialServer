@@ -170,7 +170,7 @@ to it in `components/` (`SPEC-001-03`).
 - bridge: baud, escape character, buffer sizes, and the Pi-console history:
   `CONFIG_APP_RPI_HISTORY_ENABLE` (default `y`),
   `CONFIG_APP_RPI_HISTORY_BYTES` (default 4096, range 512–32768),
-  `CONFIG_APP_RPI_HISTORY_MAX_LINE` (default 512),
+  `CONFIG_APP_RPI_HISTORY_MAX_LINE` (default 512, range 16–32768),
   `CONFIG_APP_RPI_HISTORY_POLL_MS` (default 10),
   `CONFIG_APP_RPI_RX_BUFFER` (driver RX ring, default 2048);
 - lifecycle: `CONFIG_APP_MARK_VALID_GRACE_MS`, `CONFIG_APP_MARK_VALID_DISABLE`,

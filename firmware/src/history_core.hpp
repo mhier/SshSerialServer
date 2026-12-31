@@ -30,6 +30,11 @@ public:
      * most recent bytes. */
     void append(const std::uint8_t *data, std::size_t len)
     {
+        if (partial_cap_ == 0) {
+            /* No room for even the current line: no line can be formed, so
+             * all received bytes are dropped. */
+            return;
+        }
         for (std::size_t i = 0; i < len; ++i) {
             const std::uint8_t b = data[i];
             if (partial_len_ == partial_cap_) {

@@ -266,6 +266,7 @@ menu "ESP32SerialConsole application"
   config APP_RPI_HISTORY_MAX_LINE
     int "History maximum line length (bytes)"
     default 512
+    range 16 32768
     help
         A single line longer than this keeps its most recent bytes.
 
