@@ -30,7 +30,7 @@ enum class FanSettingSource : std::uint8_t {
 /* Persisted setting snapshot (mutex-guarded for the SSH task). */
 struct FanSetting {
     FanMode mode;
-    std::uint8_t duty_pct;        /* open loop: the fixed duty */
+    std::uint8_t duty_pct;        /* open loop: stored fixed-duty target */
     std::int32_t setpoint_rpm;    /* closed loop: the setpoint */
     FanSettingSource source;      /* nvs/default */
 };
@@ -38,7 +38,7 @@ struct FanSetting {
 /* Live drive state snapshot (mutex-guarded). */
 struct FanLiveState {
     FanDriveState state;
-    std::uint8_t duty_pct;        /* commanded duty */
+    std::uint8_t duty_pct;        /* live commanded duty */
     std::int32_t rpm;             /* last tacho measurement */
     std::uint16_t tacho_hz;
 };

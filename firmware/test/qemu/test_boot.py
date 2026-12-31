@@ -59,8 +59,10 @@ def test_persistence(images, client_key, tmp_path, flash_base):  # noqa: ARG001
     status = ssh_run(client_key, dev2.port, "status").stdout
     assert "fan_mode: open" in status
     assert "fan_duty_pct: 30" in status  # live duty reflects the stored setting
+    assert "fan_setting_duty_pct: 30" in status
     fan = ssh_run(client_key, dev2.port, "fan").stdout
     assert "fan_duty_pct: 30" in fan
+    assert "fan_setting_duty_pct: 30" in fan
     assert "fan_setting_source: nvs" in fan
     keylist = ssh_run(client_key, dev2.port, "key list").stdout
     assert "persist@test" in keylist, "NVS key not persisted"

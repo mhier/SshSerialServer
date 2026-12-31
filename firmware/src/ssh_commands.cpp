@@ -124,7 +124,9 @@ void cmd_status(util::SshChannel &ch)
         : live.state == FanDriveState::Off     ? "off"
                                                : "stall");
     out(ch, "fan_duty_pct: %u", static_cast<unsigned>(live.duty_pct));
-    if (setting.mode == FanMode::Closed) {
+    if (setting.mode == FanMode::Open) {
+        out(ch, "fan_setting_duty_pct: %u", static_cast<unsigned>(setting.duty_pct));
+    } else {
         out(ch, "fan_setpoint_rpm: %d", static_cast<int>(setting.setpoint_rpm));
     }
     out(ch, "fan_setting_source: %s",
@@ -169,8 +171,10 @@ void cmd_fan_show(util::SshChannel &ch)
     const FanSetting setting = fan_setting();
     const FanLiveState live = fan_live_state();
     out(ch, "fan_mode: %s", setting.mode == FanMode::Closed ? "closed" : "open");
-    out(ch, "fan_duty_pct: %u", static_cast<unsigned>(setting.duty_pct));
-    if (setting.mode == FanMode::Closed) {
+    out(ch, "fan_duty_pct: %u", static_cast<unsigned>(live.duty_pct));
+    if (setting.mode == FanMode::Open) {
+        out(ch, "fan_setting_duty_pct: %u", static_cast<unsigned>(setting.duty_pct));
+    } else {
         out(ch, "fan_setpoint_rpm: %d", static_cast<int>(setting.setpoint_rpm));
     }
     out(ch, "fan_setting_source: %s",

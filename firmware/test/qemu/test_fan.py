@@ -13,8 +13,12 @@ def test_fan_setting_and_persistence(qemu, client_key):  # noqa: ARG001
     fan = ssh_run(client_key, qemu.port, "fan").stdout
     assert "fan_mode: open" in fan
     assert "fan_duty_pct: 50" in fan
+    assert "fan_setting_duty_pct: 50" in fan
     assert "fan_setting_source: default" in fan
     assert "fan drive disabled in this build" in fan
+    status = ssh_run(client_key, qemu.port, "status").stdout
+    assert "fan_duty_pct: 50" in status
+    assert "fan_setting_duty_pct: 50" in status
 
     # fan duty 0 is rejected (use fan off).
     assert ssh_run(client_key, qemu.port, "fan duty 0").returncode != 0
@@ -30,7 +34,11 @@ def test_fan_setting_and_persistence(qemu, client_key):  # noqa: ARG001
     fan = ssh_run(client_key, qemu.port, "fan").stdout
     assert "fan_mode: open" in fan
     assert "fan_duty_pct: 30" in fan
+    assert "fan_setting_duty_pct: 30" in fan
     assert "fan_setting_source: nvs" in fan
+    status = ssh_run(client_key, qemu.port, "status").stdout
+    assert "fan_duty_pct: 30" in status
+    assert "fan_setting_duty_pct: 30" in status
 
     # Closed loop with a setpoint of 900; out-of-range setpoints rejected.
     assert ssh_run(client_key, qemu.port, "fan 900").returncode == 0
@@ -40,6 +48,11 @@ def test_fan_setting_and_persistence(qemu, client_key):  # noqa: ARG001
     status = ssh_run(client_key, qemu.port, "status").stdout
     assert "fan_mode: closed" in status
     assert "fan_setpoint_rpm: 900" in status
+    assert "fan_setting_duty_pct:" not in status
+    fan = ssh_run(client_key, qemu.port, "fan").stdout
+    assert "fan_mode: closed" in fan
+    assert "fan_setpoint_rpm: 900" in fan
+    assert "fan_setting_duty_pct:" not in fan
 
     # fan off is runtime only: after a restart the stored mode runs again.
     assert ssh_run(client_key, qemu.port, "fan off").returncode == 0
