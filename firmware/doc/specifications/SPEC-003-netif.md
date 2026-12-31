@@ -59,7 +59,10 @@ none - the module is self-contained behind its public contract.
   `extern "C"`): `WIFI_EVENT_STA_GOT_IP` logs the IP;
   `WIFI_EVENT_STA_DISCONNECTED` schedules a reconnect with exponential
   backoff 1 s ... 30 s (capped, indefinite, `REQ-010-02`); IP changes are
-  logged. `wifi_start_config()` builds the STA config from
+  logged. `WIFI_EVENT_SCAN_DONE` fetches and logs the results of the one-shot
+  diagnostic scan. `wifi_scan_timer_cb()` starts that scan non-blocking (skipped
+  once an IP is held), so the shared `esp_timer` task never blocks for the
+  scan's duration. `wifi_start_config()` builds the STA config from
   `CONFIG_APP_WIFI_SSID`/`CONFIG_APP_WIFI_PASSWORD` (no runtime provisioning,
   no AP mode, no credentials in NVS).
 - Ethernet branch (`netif_eth.cpp`): `esp_eth_mac_new_openeth` +

@@ -93,20 +93,15 @@ void wifi_status_timer_cb(void *)
 
 /* Diagnostic: one delayed scan after the first join attempt, so the log shows
  * what the radio can actually see without racing that attempt; skipped once an
- * IP is held. Static list buffer (SPEC-000: no heap); at most kScanListMax APs
- * are logged. */
+ * IP is held. The timer callback starts the scan non-blocking and returns, so
+ * the shared esp_timer task never waits for the scan to finish; the results
+ * are fetched and logged from the WIFI_EVENT_SCAN_DONE event handler. Static
+ * list buffer (SPEC-000: no heap), touched only by that event handler; at most
+ * kScanListMax APs are logged. */
 constexpr std::uint16_t kScanListMax = 16;
 
-void wifi_scan_timer_cb(void *)
+void wifi_log_scan_results()
 {
-    if (s_got_ip) {
-        return;
-    }
-    wifi_scan_config_t scan_cfg = {};
-    if (esp_wifi_scan_start(&scan_cfg, true) != ESP_OK) {
-        ESP_LOGW(TAG, "scan: start failed");
-        return;
-    }
     std::uint16_t ap_num = 0;
     esp_wifi_scan_get_ap_num(&ap_num);
     ESP_LOGI(TAG, "scan: %u AP(s) visible", static_cast<unsigned>(ap_num));
@@ -133,6 +128,17 @@ void wifi_scan_timer_cb(void *)
              target_seen ? "found" : "NOT found");
 }
 
+void wifi_scan_timer_cb(void *)
+{
+    if (s_got_ip) {
+        return;
+    }
+    wifi_scan_config_t scan_cfg = {};
+    if (esp_wifi_scan_start(&scan_cfg, false) != ESP_OK) {
+        ESP_LOGW(TAG, "scan: start failed");
+    }
+}
+
 extern "C" void wifi_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
                                    void *data)
 {
@@ -146,6 +152,18 @@ extern "C" void wifi_event_handler(void *arg, esp_event_base_t base, int32_t eve
         if (esp_wifi_connect() != ESP_OK) {
             ESP_LOGW(TAG, "wifi: initial connect call failed");
         }
+        return;
+    }
+    if (event_id == WIFI_EVENT_SCAN_DONE) {
+        const auto *ev = static_cast<const wifi_event_sta_scan_done_t *>(data);
+        if (ev != nullptr && ev->status != 0) {
+            ESP_LOGW(TAG, "scan: failed (status %u)", static_cast<unsigned>(ev->status));
+        } else {
+            wifi_log_scan_results();
+        }
+        /* Free any records not fetched by the bounded list or after a failed
+         * fetch; the driver allocates the list per scan. */
+        esp_wifi_clear_ap_list();
         return;
     }
     if (event_id != WIFI_EVENT_STA_DISCONNECTED) {
@@ -214,6 +232,8 @@ esp_err_t backend_init()
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_START,
                                                &wifi_event_handler, nullptr));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+                                               &wifi_event_handler, nullptr));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE,
                                                &wifi_event_handler, nullptr));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                &wifi_ip_event_handler, nullptr));
