@@ -512,7 +512,7 @@ bool bridge_begin(util::SshChannel &ch)
     }
     if (!uart_reader_ready()) {
         /* The history mutexes do not exist when the reader never started
-         * (boot step 7 failed); the console request is refused (SPEC-006). */
+         * (boot step 6 failed); the console request is refused (SPEC-006). */
         ESP_LOGW(TAG, "console requested but the history reader is not running");
         return false;
     }

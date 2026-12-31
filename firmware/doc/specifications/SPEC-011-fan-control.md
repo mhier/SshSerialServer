@@ -10,7 +10,7 @@ stall handling and the NVS-persisted mode/setting.
 
 ## Object lifecycle
 
-A single static instance. `fan_init()` runs at boot step 6 (`REQ-002-01`): it
+A single static instance. `fan_init()` runs at boot step 5 (`REQ-002-01`): it
 loads the persisted setting (invalid/unreadable -> defaults + log, never
 blocks boot), drives the GPIO to the safe state (duty 0) and starts the task
 only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.

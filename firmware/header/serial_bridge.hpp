@@ -30,7 +30,7 @@ enum class BridgeEvent : std::uint8_t {
     Killed,     /* `console kill` from the command slot */
 };
 
-/* Start the always-on UART2 history reader task (boot step 7); warning-only
+/* Start the always-on UART2 history reader task (boot step 6); warning-only
  * on failure (REQ-002-01). Gated by CONFIG_APP_RPI_HISTORY_ENABLE. */
 esp_err_t uart_reader_start();
 

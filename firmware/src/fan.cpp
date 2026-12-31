@@ -518,7 +518,7 @@ esp_err_t fan_init()
     /* Create the control task before reporting the drive as available: without
      * the task there is no control loop and no tacho sampling, so a failure
      * leaves the output at duty 0 and the API reporting the hardware as
-     * unavailable. Boot step 6 is warning-only: the SSH server must stay
+     * unavailable. Boot step 5 is warning-only: the SSH server must stay
      * reachable. */
     if (xTaskCreateStatic(&fan_task, "fan", kTaskStackBytes / sizeof(StackType_t), nullptr,
                           kTaskPriority, s_task_stack, &s_task_tcb) == nullptr) {

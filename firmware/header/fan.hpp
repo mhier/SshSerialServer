@@ -45,7 +45,7 @@ struct FanLiveState {
 
 /* Load the persisted setting (invalid/unreadable -> defaults + log, never
  * blocks boot), drive the GPIO to the safe state (duty 0) and start the task
- * only when CONFIG_APP_FAN_ENABLE=y. Boot step 6 (REQ-002-01). */
+ * only when CONFIG_APP_FAN_ENABLE=y. Boot step 5 (REQ-002-01). */
 esp_err_t fan_init();
 
 FanSetting fan_setting();

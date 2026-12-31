@@ -1,12 +1,14 @@
 /* app_main.cpp - boot sequence (SPEC-002, REQ-002-01).
  *
  * Boot step order: RPi control safe states first (REQ-007-01), then NVS +
- * post-mortem store + keyring, LittleFS, host key, network, SSH server, fan,
- * UART2 history reader, health marking. Failures of steps 1-5 are fatal and
- * logged with the ESP-IDF error name (the boot stops with a periodic error
- * log so the device stays diagnosable on UART0); steps 6-7 log a warning and
- * continue (the SSH server must stay reachable). Boot diagnostics per
- * REQ-002-04 are emitted on UART0 only. */
+ * post-mortem store + keyring, LittleFS, host key, network, fan, UART2
+ * history reader, SSH server, health marking. The SSH server starts last
+ * among the command-serving subsystems so fan_init() and uart_reader_start()
+ * have completed before any command can run. Failures of steps 1-4 and 7 are
+ * fatal and logged with the ESP-IDF error name (the boot stops with a
+ * periodic error log so the device stays diagnosable on UART0); steps 5-6
+ * log a warning and continue (the SSH server must stay reachable). Boot
+ * diagnostics per REQ-002-04 are emitted on UART0 only. */
 #include <cstdarg>
 #include <cstdio>
 
@@ -33,7 +35,7 @@ static const char *TAG = "boot";
 
 namespace {
 
-/* Fatal boot failure (steps 1-5): log with the ESP-IDF error name and stop
+/* Fatal boot failure (steps 1-4 and 7): log with the ESP-IDF error name and stop
  * the boot, keeping the device observable on UART0. No reboot loop: the
  * failures of these steps are configuration/storage failures, not transient
  * ones. */
@@ -178,24 +180,24 @@ extern "C" void app_main()
         fatal("netif_backend_init", err);
     }
 
-    /* --- 5. SSH server (failure fatal) ---------------------------------------- */
-    err = ssh_server_start();
-    if (err != ESP_OK) {
-        fatal("ssh_server_start", err);
-    }
-
-    /* --- 6. Fan (warning-only; gated by CONFIG_APP_FAN_ENABLE) ---------------- */
+    /* --- 5. Fan (warning-only; gated by CONFIG_APP_FAN_ENABLE) ---------------- */
     err = fan_init();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "fan init failed (%s); fan control unavailable",
                  esp_err_to_name(err));
     }
 
-    /* --- 7. UART2 history reader (warning-only; gated) ------------------------ */
+    /* --- 6. UART2 history reader (warning-only; gated) ------------------------ */
     err = uart_reader_start();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "uart reader start failed (%s); console history unavailable",
                  esp_err_to_name(err));
+    }
+
+    /* --- 7. SSH server (failure fatal) ---------------------------------------- */
+    err = ssh_server_start();
+    if (err != ESP_OK) {
+        fatal("ssh_server_start", err);
     }
 
     /* --- 8. Rollback grace / health marking (REQ-002-05) ---------------------- */

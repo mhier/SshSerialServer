@@ -199,15 +199,18 @@ reset (`REQ-007-08`). Then, in order:
 1. LittleFS mount (never auto-reformat; failure -> in-RAM host key, `REQ-002-03`).
 1. Host key load/create (`hostkey_init`, SPEC-004).
 1. Network backend bring-up (`netif_init`, SPEC-003; failure fatal).
-1. SSH server task start (`ssh_server_start`, SPEC-006; failure fatal).
 1. Fan init + task start, gated by `CONFIG_APP_FAN_ENABLE` (SPEC-011; warning
    on failure).
 1. UART2 history reader start, gated by `CONFIG_APP_RPI_HISTORY_ENABLE`
    (SPEC-010; warning on failure).
+1. SSH server task start (`ssh_server_start`, SPEC-006; failure fatal). It
+   starts after both warning-only subsystems, so every command sees a
+   completed `fan_init()` and `uart_reader_start()` and their state is
+   published before the SSH task exists.
 1. Rollback grace timer / health marking (`ota_update`, SPEC-008).
 
-Steps 1-5 failures are fatal and logged with the ESP-IDF error name; steps
-6-7 log a warning and continue (the SSH server must stay reachable). Boot
+Steps 1-4 and 7 failures are fatal and logged with the ESP-IDF error name;
+steps 5-6 log a warning and continue (the SSH server must stay reachable). Boot
 diagnostics per `REQ-002-04` are emitted on UART0 only.
 
 ### Steady state
