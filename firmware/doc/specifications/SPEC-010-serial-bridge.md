@@ -89,7 +89,7 @@ client-direction escape.
   overflow the oldest lines are dropped silently.
 - An unterminated trailing line (e.g. a prompt without LF) is kept and
   replayed as-is; a single line longer than
-  `CONFIG_APP_RPI_HISTORY_MAX_LINE` (default 512, range 16–32768) keeps its
+  `CONFIG_APP_RPI_HISTORY_MAX_LINE` (default 512, range 16-32768) keeps its
   most recent bytes. A zero line capacity cannot occur through configuration;
   the history core drops all input in that case.
 - Bytes are stored and replayed unmodified (CR, LF, ANSI/VT): the replay is

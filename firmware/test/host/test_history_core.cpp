@@ -101,7 +101,7 @@ TEST_CASE("history: a zero partial capacity discards all input", "[REQ-008-07]")
     std::uint8_t lines[64];
     history_core::History h(lines, sizeof(lines), nullptr, 0);
 
-    h.append(reinterpret_cast<const std::uint8_t *>("abc\ndef\nprompt$ "), 17);
+    h.append(reinterpret_cast<const std::uint8_t *>("abc\ndef\nprompt$ "), 16);
     REQUIRE(h.size() == 0);
     std::uint8_t out[64];
     REQUIRE(snap(h, out, sizeof(out)) == "");
