@@ -481,6 +481,10 @@ the convenience targets:
   requirement `FIXTURES_REQUIRED qemu_images`. A selected test therefore pulls
   in the setup test automatically, and the cases can be run in parallel with
   `ctest -j`;
+- at configure time the registry is checked against the pytest test functions
+  in `test/qemu/test_*.py`: a test function without a registry entry (or a
+  registry entry without a test function) fails the configure, with
+  `test_prepare.py` covered by the `qemu-images` setup test;
 - the test environment is built from the resolved values instead of the
   configuring shell: `IDF_PATH=<idf>`, `IDF_TOOLS_PATH=<tools>`,
   `IDF_PYTHON_ENV_PATH=<env python env>`, `FW_DEPS_DIR=<deps>`,

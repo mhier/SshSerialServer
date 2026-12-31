@@ -198,6 +198,21 @@ _fw_add_qemu_test(qemu-13-console-kill-none "test_concurrent.py::test_console_ki
 _fw_add_qemu_test(qemu-heap-stability "test_heap.py::test_heap_stability")
 _fw_add_qemu_test(qemu-heap-concurrent "test_heap.py::test_heap_concurrent")
 
+# --- QEMU test registry parity check ----------------------------------------
+# Every pytest test function in test/qemu/test_*.py must have a registry entry
+# above, so a new test cannot be silently omitted from ctest (SPEC-001-10
+# step 9). The qemu-images setup test covers test_prepare.py.
+execute_process(
+    COMMAND "${FW_PYTHON3}"
+            "${CMAKE_CURRENT_LIST_DIR}/../scripts/check_qemu_test_registry.py"
+            "${_fw_qemu_dir}" "${CMAKE_CURRENT_LIST_FILE}"
+    RESULT_VARIABLE _fw_registry_result
+    OUTPUT_VARIABLE _fw_registry_output
+    ERROR_VARIABLE _fw_registry_output)
+if(NOT _fw_registry_result EQUAL 0)
+    message(FATAL_ERROR "FW: QEMU test registry check failed:\n${_fw_registry_output}")
+endif()
+
 # --- convenient entry points -----------------------------------------------
 if(BUILD_TESTING)
     add_custom_target(host-tests
