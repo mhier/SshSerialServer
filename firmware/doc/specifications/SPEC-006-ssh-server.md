@@ -272,12 +272,13 @@ same-task hooks:
   1 KB, a full key list about 1.3 KB); an append overflow is a session error
   and logged (it must not occur for those bounded outputs). The bridge
   produces at most 256 B per step and is only fed while the staging buffer has
-  room. Module-scope scratch buffers that exist in the sources (`s_line` in
-  `ssh_commands`, the help render buffers in `ssh_help`, the 4608 B bridge
-  replay snapshot in `serial_bridge`, the QEMU feed buffer) stay module-scope:
-  the single SSH task steps one connection at a time, so two renders never
-  interleave, and the replay snapshot is unique because the console slot is
-  exclusive.
+  room. The help renderer streams bounded 128 B stack chunks into the staging
+  buffer and keeps no module-scope scratch buffer. Module-scope scratch
+  buffers that exist in the sources (`s_line` in `ssh_commands`, the 4608 B
+  bridge replay snapshot in `serial_bridge`, the QEMU feed buffer) stay
+  module-scope: the single SSH task steps one connection at a time, so two
+  renders never interleave, and the replay snapshot is unique because the
+  console slot is exclusive.
 - **Per-session state.** All state that was a local variable or a module
   global is in the connection entry: `SessionCtx` (shell/pty flags, exec
   command copied into a `CONFIG_APP_SSH_CMD_MAX_LEN` buffer, authenticated key

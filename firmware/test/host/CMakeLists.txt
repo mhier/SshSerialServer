@@ -23,9 +23,11 @@ add_executable(host_tests
     test_commands_core.cpp
     test_history_core.cpp
     test_rpi_seq.cpp
+    test_ssh_help.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../src/util.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../src/keyring_core.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../src/ssh_commands_core.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../src/ssh_help.cpp
 )
 
 target_include_directories(host_tests PRIVATE

@@ -10,7 +10,9 @@
 
 #include "util.hpp"
 
-/* Everything the help text needs about the current device/session. */
+/* Everything the help text needs about the current device/session. The
+ * string_view members are length-delimited; they need not be NUL-terminated
+ * and only ip may be empty. */
 struct HelpContext {
     std::string_view hostname;
     std::string_view version;
@@ -24,5 +26,7 @@ struct HelpContext {
 
 /* Render banner + help text (including the `console kill` line) + the exact
  * scp line for the current port/user/hostname + the host-key verification
- * hint (REQ-005-06). */
+ * hint (REQ-005-06). The text is streamed in bounded chunks directly into the
+ * channel's output staging buffer, capped at 1791 bytes before PTY CRLF
+ * expansion (SPEC-007). */
 void ssh_help_render(util::SshChannel &ch, const HelpContext &ctx);

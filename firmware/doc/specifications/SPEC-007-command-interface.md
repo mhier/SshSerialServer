@@ -73,8 +73,12 @@ command waits) lives in the SSH connection entry, not in this module.
   help text (including the `console kill` row whose description carries the
   one-console-session note) + the exact `scp` line for the current
   port/user/hostname + the host-key verification hint (`REQ-005-06`);
-  `HelpContext` carries hostname, version, IP, port, user. Output goes into
-  the session's staging buffer (`SPEC-006`).
+  `HelpContext` carries hostname, version, IP, port, user. Its `string_view`
+  fields are length-delimited and need not be NUL-terminated; only IP may be
+  empty. The renderer streams bounded chunks (128 B stack buffer) into the
+  session's staging buffer (`SPEC-006`) with no module-scope scratch buffer
+  and no full-text copy, applying PTY CRLF expansion while streaming and
+  capping the unexpanded text at 1791 B (at most 3582 B with CRLF).
 
 ## Command table (the reference)
 
@@ -234,6 +238,13 @@ help line (`REQ-005-01`). The note that only one console session exists at a
 time is conveyed by the `console kill` row description (`terminate an active
 console session (one console session at a time)`); there is no separate help
 line for it (`REQ-005-06`).
+
+Rendering is length-aware over the `HelpContext` views, streams bounded chunks
+into the session's output staging buffer (no static help scratch buffer, no
+extra full copy) and keeps the former maximum output: at most 1791 bytes of
+unexpanded text and at most 3582 bytes with PTY CRLF expansion, which fits the
+4096 B staging buffer (`SPEC-006`). A segment that does not fit the remaining
+budget is omitted as a whole.
 
 User documentation: the implementation must update `firmware/README.md` with
 the command reference including `console kill`, the `status` fields

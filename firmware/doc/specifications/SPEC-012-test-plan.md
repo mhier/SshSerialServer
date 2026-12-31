@@ -18,9 +18,9 @@ QEMU smoke tests for the integrated firmware.
   (`REQ-011-01`, `SPEC-001-01`) covers the IDF build only.
 - No ESP-IDF anywhere: the include path is limited to the pure cores
   (`src/fan_core.hpp`, `src/keyring_core.hpp`, `src/history_core.hpp`,
-  `src/rpi_seq.hpp`, the command-parser core and `header/util.hpp`); the
-  build fails if an ESP-IDF header leaks into them (`NFR-000-08`
-  portability).
+  `src/rpi_seq.hpp`, the command-parser core, the help renderer and
+  `header/util.hpp`); the build fails if an ESP-IDF header leaks into them
+  (`NFR-000-08` portability).
 - One test executable `host_tests`; every test case names the requirement IDs
   it covers (`REQ-012-04`). Exit code = pass/fail; runnable in seconds, in
   parallel with the QEMU suite.
@@ -33,6 +33,7 @@ QEMU smoke tests for the integrated firmware.
 | `keyring_core` | authorized_keys line parsing for every accepted type (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256/384/521`); explicit rejection of `sk-*`, `ssh-dss` and malformed lines (bad base64, algorithm-string mismatch, bad inner length); fingerprint format (`SHA256:` + unpadded Base64); duplicate detection; NVS-blob encode/decode round trip | `REQ-004-02/03/04/07` |
 | command parser | tokenising; case-insensitive verbs; whitespace tolerance; quote stripping for `key add`; length cap (`CONFIG_APP_SSH_CMD_MAX_LEN`); `parse_uint` overflow rejection (above `INT32_MAX`, including the signed-multiply wrap cases); value-less sub-commands (`fan on`/`fan off`, `console kill`) rejecting extra arguments; `bootsel` forms (bare report, `recovery`/`normal`, unknown sub-command and extra argument rejected); an RSA-4096-length `key add` line within the cap; unknown verb/sub-command -> usage + non-zero status | `REQ-005-02/04/07`, `REQ-007-08` |
 | `history_core` | LF-delimited lines (CR alone does not split); overflow drops oldest complete lines; over-long line keeps newest bytes; unterminated trailing line kept as-is; snapshot byte-exact and unlabelled | `REQ-008-07` |
+| `ssh_help` | exact help text from non-NUL-terminated `string_view` context fields; PTY rendering identical with CRLF expansion; empty IP omits the address separator; bounded output chunks; over-long fields stay within the 1791 B unexpanded / 3582 B CRLF maximum | `REQ-005-01/06`, `REQ-003-04`, `NFR-000-06` |
 | `rpi_seq` | restart/recovery transition order and timing on a fake clock (hard-off hold, off-wait, on-press, settle, BOOT_SEL release); single-sequence guard; sequence start overriding a previously asserted/released manual BOOT_SEL state (restart releases, recovery asserts then releases) | `REQ-007-02/03/04/08` |
 | request classification | console request vs command request: exec `console`/`serial` (case-insensitive, whitespace tolerated), shell with PTY and shell without PTY, other exec commands, scp | `REQ-003-05`, `REQ-005-01`, `REQ-008-02` |
 
