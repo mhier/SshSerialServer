@@ -86,6 +86,25 @@ TEST_CASE("base64: rejects invalid input", "[REQ-004-07]")
     REQUIRE(written == 3);
 }
 
+TEST_CASE("base64: rejects non-canonical padding", "[REQ-004-07]")
+{
+    std::uint8_t decoded[16];
+    std::size_t written = 0;
+    /* Padding must match the final group length. */
+    REQUIRE_FALSE(util::base64_decode("AAA==", decoded, sizeof(decoded), &written));
+    REQUIRE_FALSE(util::base64_decode("AA=", decoded, sizeof(decoded), &written));
+    REQUIRE_FALSE(util::base64_decode("AAAA=", decoded, sizeof(decoded), &written));
+    REQUIRE_FALSE(util::base64_decode("AAA===", decoded, sizeof(decoded), &written));
+    /* Embedded padding is invalid. */
+    REQUIRE_FALSE(util::base64_decode("AA=A", decoded, sizeof(decoded), &written));
+    REQUIRE_FALSE(util::base64_decode("A=AA", decoded, sizeof(decoded), &written));
+    /* Canonical padded forms decode. */
+    REQUIRE(util::base64_decode("AAA=", decoded, sizeof(decoded), &written));
+    REQUIRE(written == 2);
+    REQUIRE(util::base64_decode("AA==", decoded, sizeof(decoded), &written));
+    REQUIRE(written == 1);
+}
+
 TEST_CASE("fingerprint: matches ssh-keygen -lf for a known ed25519 key",
           "[REQ-004-07][REQ-012-04]")
 {

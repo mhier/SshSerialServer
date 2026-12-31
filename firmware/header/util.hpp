@@ -78,8 +78,9 @@ bool iequals(std::string_view a, std::string_view b);
 /* --- Base64 (RFC 4648) ------------------------------------------------------
  * Encode without padding (the fingerprint format) or with padding.
  * base64_encode returns the character count, or 0 if out_cap is too small.
- * base64_decode is strict: invalid characters or wrong padding fail; on
- * success *written receives the byte count. */
+ * base64_decode is strict: invalid characters fail, and padding is optional
+ * but must exactly fill the final group when present; on success *written
+ * receives the byte count. */
 std::size_t base64_encode(std::span<const std::uint8_t> in, char *out, std::size_t out_cap,
                           bool padding = false);
 bool base64_decode(std::string_view in, std::uint8_t *out, std::size_t out_cap,

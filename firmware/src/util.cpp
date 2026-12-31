@@ -197,7 +197,7 @@ bool base64_decode(std::string_view in, std::uint8_t *out, std::size_t out_cap,
 {
     std::size_t len = in.size();
     /* Trailing padding is optional in the accepted input (the fingerprint
-     * format has none); at most two '=' characters. */
+     * format has none), but when present it must fill the final group. */
     std::size_t pad = 0;
     while (len > 0 && in[len - 1] == '=' && pad < 2) {
         --len;
@@ -205,6 +205,9 @@ bool base64_decode(std::string_view in, std::uint8_t *out, std::size_t out_cap,
     }
     if (len % 4 == 1) {
         return false; /* impossible group */
+    }
+    if (pad > 0 && (len + pad) % 4 != 0) {
+        return false; /* padding does not match the final group length */
     }
 
     std::size_t o = 0;
