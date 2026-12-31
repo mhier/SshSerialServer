@@ -1141,9 +1141,11 @@ def test_preauth_reconnect_rate_limit(qemu, client_key):
                 churn_mark = dev.log_mark()
                 churn = socket.create_connection(("127.0.0.1", dev.port),
                                                  timeout=10)
+                raw.append(churn)
                 dev.wait_for_log(churn_mark, r"connection accepted from",
                                  count=1, timeout=20)
                 churn.close()
+                raw.remove(churn)
                 dev.wait_for_log(churn_mark, r"session closed \(", count=1,
                                  timeout=20)
 
@@ -1175,7 +1177,7 @@ def test_preauth_reconnect_rate_limit(qemu, client_key):
         # Release the connections the refused attempt left open and let the
         # window expire, so the next normal session is admitted.
         close_raw()
-        dev.wait_for_log(attempt_mark, r"session closed \(", count=4,
+        dev.wait_for_log(attempt_mark, r"session closed \(", count=5,
                          timeout=20)
         time.sleep(RATE_WINDOW_PAUSE_S)
         status = ssh_run(client_key, dev.port, "status")

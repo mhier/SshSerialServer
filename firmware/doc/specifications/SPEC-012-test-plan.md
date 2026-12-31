@@ -132,6 +132,10 @@ device keeps serving, `REQ-003-04`).
   requirement-level grouping).
   The setup test builds the shared key, images and base flash image once; the
   cases run with `QEMU_USE_PREBUILT=1` and do not write shared artefacts.
+  `qemu-12-reconnect-rate-limit` and `qemu-12-source-admission-per-source`
+  are marked `RUN_SERIAL` because their admission checks measure wall-clock
+  rates against the one-second source connection window, which a parallel
+  run would skew.
 - The interpreter is the managed one: `<build>/deps/pyvenv` with the pinned
   `pytest==9.2.0` (`SPEC-001-10` step 8). `-DFW_PYTEST_EXECUTABLE=...` replaces
   it, which is the escape hatch when no virtual environment can be created. A
