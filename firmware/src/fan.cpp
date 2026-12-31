@@ -57,6 +57,14 @@ StaticTask_t s_task_tcb;
 StaticSemaphore_t s_mutex_buffer;
 SemaphoreHandle_t s_mutex = nullptr;
 
+/* Serialises the setter sequences (state update then NVS store) so changes
+ * and their persisted order stay deterministic, while s_mutex is released
+ * before the blocking NVS operation and fan_task continues to run. Lock
+ * order: s_persist_mutex before s_mutex; fan_task and the snapshot readers
+ * only take s_mutex. Static binary semaphore (SPEC-000). */
+StaticSemaphore_t s_persist_mutex_buffer;
+SemaphoreHandle_t s_persist_mutex = nullptr;
+
 FanSetting s_setting = {};
 FanLiveState s_live = {};
 fan_core::State s_core = {};
@@ -93,6 +101,19 @@ void give_lock()
 {
     if (s_mutex != nullptr) {
         xSemaphoreGive(s_mutex);
+    }
+}
+
+bool take_persist_lock()
+{
+    return s_persist_mutex != nullptr &&
+           xSemaphoreTake(s_persist_mutex, pdMS_TO_TICKS(100)) == pdTRUE;
+}
+
+void give_persist_lock()
+{
+    if (s_persist_mutex != nullptr) {
+        xSemaphoreGive(s_persist_mutex);
     }
 }
 
@@ -329,10 +350,12 @@ void load_setting()
              static_cast<int>(s_setting.setpoint_rpm));
 }
 
-/* Persist when the value actually changed (write policy, REQ-009-06); the
- * write is synchronous and its result is reported - a failed store is an
- * error, the new setting still applies at runtime. */
-bool persist_setting()
+/* Persist a snapshot when the value actually changed (write policy,
+ * REQ-009-06); the write is synchronous and its result is reported - a failed
+ * store is an error, the new setting still applies at runtime. Called with
+ * s_mutex released so the blocking flash operation cannot delay fan_task or
+ * the other fan commands. */
+bool persist_setting(const FanSetting &setting)
 {
     nvs_handle_t handle = 0;
     if (nvs_open(config::kFanNamespace, NVS_READWRITE, &handle) != ESP_OK) {
@@ -340,7 +363,7 @@ bool persist_setting()
         return false;
     }
     std::uint8_t buf[kRecordSize];
-    encode_record(buf, s_setting);
+    encode_record(buf, setting);
     const esp_err_t err = nvs_set_blob(handle, kRecordName, buf, sizeof(buf));
     const esp_err_t commit = (err == ESP_OK) ? nvs_commit(handle) : err;
     nvs_close(handle);
@@ -418,6 +441,19 @@ void fan_task(void *)
     }
 }
 
+/* Reset the controller for a new operating point under s_mutex. */
+void restart_drive_locked()
+{
+    if (s_hw_ok) {
+        s_core.integrator = 0.0f;
+        s_core.stall_latched = false;
+        s_core.stall_samples = 0;
+        s_core.state = static_cast<fan_core::DriveState>(FanDriveState::Running);
+        s_drive_enabled = true;
+        fan_core::enable_ramp(s_core); /* soft start */
+    }
+}
+
 } /* anonymous namespace */
 
 esp_err_t fan_init()
@@ -430,6 +466,12 @@ esp_err_t fan_init()
     /* A static binary semaphore starts taken; give it once so it behaves
      * like an available mutex. */
     xSemaphoreGive(s_mutex);
+    s_persist_mutex = xSemaphoreCreateBinaryStatic(&s_persist_mutex_buffer);
+    if (s_persist_mutex == nullptr) {
+        ESP_LOGE(TAG, "persist mutex creation failed");
+        return ESP_FAIL;
+    }
+    xSemaphoreGive(s_persist_mutex);
 
     s_cfg = {
         .kp = config::kFanKp,
@@ -519,36 +561,36 @@ FanLiveState fan_live_state()
 
 util::Result fan_set_closed(std::optional<std::int32_t> rpm)
 {
+    if (!take_persist_lock()) {
+        return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
+    }
     if (!take_lock()) {
+        give_persist_lock();
         return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
     }
     const std::int32_t setpoint = rpm.value_or(s_setting.setpoint_rpm);
     if (setpoint < config::kFanRpmMin || setpoint > config::kFanRpmMax) {
         give_lock();
+        give_persist_lock();
         return {util::ResultCode::ErrUsage, "setpoint out of range"};
     }
 
     const FanSetting previous = s_setting;
-    s_setting.mode = FanMode::Closed;
-    s_setting.setpoint_rpm = setpoint;
-    s_setting.source = FanSettingSource::Nvs;
-
-    const bool changed = std::memcmp(&previous, &s_setting, sizeof(s_setting)) != 0;
-    const bool store_failed = changed && !persist_setting();
-
-    if (s_hw_ok) {
-        s_core.integrator = 0.0f;
-        s_core.stall_latched = false;
-        s_core.stall_samples = 0;
-        s_core.state = static_cast<fan_core::DriveState>(FanDriveState::Running);
-        s_drive_enabled = true;
-        fan_core::enable_ramp(s_core); /* soft start */
-    }
+    FanSetting updated = previous;
+    updated.mode = FanMode::Closed;
+    updated.setpoint_rpm = setpoint;
+    updated.source = FanSettingSource::Nvs;
+    s_setting = updated;
+    restart_drive_locked();
+    const bool changed = std::memcmp(&previous, &updated, sizeof(updated)) != 0;
     give_lock();
 
+    /* The runtime update is already visible; the blocking store runs outside
+     * s_mutex and its failure is reported without undoing the update. */
+    const bool store_failed = changed && !persist_setting(updated);
+    give_persist_lock();
+
     if (store_failed) {
-        /* The new setting still applies at runtime; the failed store is
-         * reported as an error (REQ-009-06). */
         return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};
     }
     return {util::ResultCode::Ok, "closed loop"};
@@ -556,13 +598,18 @@ util::Result fan_set_closed(std::optional<std::int32_t> rpm)
 
 util::Result fan_set_open(std::optional<int> pct)
 {
+    if (!take_persist_lock()) {
+        return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
+    }
     if (!take_lock()) {
+        give_persist_lock();
         return {util::ResultCode::ErrStorage, "fan state lock unavailable"};
     }
     int duty = pct.value_or(s_setting.duty_pct);
     bool clamped = false;
     if (duty == 0) {
         give_lock();
+        give_persist_lock();
         return {util::ResultCode::ErrUsage, "use 'fan off' to stop the drive"};
     }
     if (duty < config::kFanDutyMin) {
@@ -575,22 +622,17 @@ util::Result fan_set_open(std::optional<int> pct)
     }
 
     const FanSetting previous = s_setting;
-    s_setting.mode = FanMode::Open;
-    s_setting.duty_pct = static_cast<std::uint8_t>(duty);
-    s_setting.source = FanSettingSource::Nvs;
-
-    const bool changed = std::memcmp(&previous, &s_setting, sizeof(s_setting)) != 0;
-    const bool store_failed = changed && !persist_setting();
-
-    if (s_hw_ok) {
-        s_core.integrator = 0.0f;
-        s_core.stall_latched = false;
-        s_core.stall_samples = 0;
-        s_core.state = static_cast<fan_core::DriveState>(FanDriveState::Running);
-        s_drive_enabled = true;
-        fan_core::enable_ramp(s_core); /* soft start */
-    }
+    FanSetting updated = previous;
+    updated.mode = FanMode::Open;
+    updated.duty_pct = static_cast<std::uint8_t>(duty);
+    updated.source = FanSettingSource::Nvs;
+    s_setting = updated;
+    restart_drive_locked();
+    const bool changed = std::memcmp(&previous, &updated, sizeof(updated)) != 0;
     give_lock();
+
+    const bool store_failed = changed && !persist_setting(updated);
+    give_persist_lock();
 
     if (store_failed) {
         return {util::ResultCode::ErrStorage, "setting applied; NVS store failed"};

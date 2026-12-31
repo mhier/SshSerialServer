@@ -44,11 +44,16 @@ only when `CONFIG_APP_FAN_ENABLE=y`. The task paces at 100 ms until reset.
   value is reported (`REQ-009-03/06`); persist mode `open` + duty; soft start.
 - `Result fan_drive_on()` / `Result fan_drive_off()` - runtime only, never
   persisted (`REQ-009-06`, `NFR-000-03`); `on` resumes the stored setting.
-- Every public setter takes the module mutex; the control task reads setting
-  and drive flag, steps the PI loop, applies the duty and publishes the live
-  state in one locked section, so the mutex guards the whole control state
-  ({setting, integrator/stall state, drive flag, live state}), not only the
-  snapshot readers (`SPEC-002` shared-state table).
+- Every public setter takes the module mutex for validation and the runtime
+  state update; the control task reads setting and drive flag, steps the PI
+  loop, applies the duty and publishes the live state in one locked section,
+  so the mutex guards the whole control state ({setting, integrator/stall
+  state, drive flag, live state}), not only the snapshot readers (`SPEC-002`
+  shared-state table). The blocking NVS store runs after the setter releases
+  the module mutex, from a local setting snapshot, so the control task and
+  other fan commands are not delayed by a flash write. A separate setter
+  mutex serialises setter sequences and their persisted order; the control
+  task never takes it.
 - With `CONFIG_APP_FAN_ENABLE=n` the drive calls report "fan drive disabled
   in this build" while the setting is still accepted, persisted and reported
   (`REQ-009-07`).
@@ -157,8 +162,10 @@ Namespace `fanconf`, one versioned record:
 every accepted change, but NVS is written only when the value actually
 changes (write policy, `REQ-009-06`); the write is synchronous and its result
 is reported - a failed store is an error, the new setting still applies at
-runtime. An unreadable/invalid record is treated as no stored setting
-(defaults: open loop, 50 %) and logged; it must not prevent boot. The record
+runtime. The runtime update is published first and the store runs outside the
+control-state mutex, so a flash write cannot stall the control loop. An
+unreadable/invalid record is treated as no stored setting (defaults: open
+loop, 50 %) and logged; it must not prevent boot. The record
 survives reboot, power loss and OTA (NVS untouched by OTA). `fan off` is
 never persisted: after a reboot the stored mode runs again (`NFR-000-03`).
 
