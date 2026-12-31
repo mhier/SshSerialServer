@@ -42,9 +42,11 @@ retry with backoff), never by re-initialising the module.
   promptly instead of sitting in the TCP backlog, and the task's fixed table
   bounds concurrent, waiting and refused connections (`REQ-003-05`).
 - `LinkInfo netif_get_link()` - `struct LinkInfo { Backend backend; bool
-  has_ip; char ip[16]; int8_t rssi_dbm; bool eth_link_up; }`; `rssi_dbm` is
-  valid only on wifi (`esp_wifi_sta_get_ap_info()`), `eth_link_up` only on
-  qemu_eth. Feeds `status` (`REQ-005-05`).
+  has_ip; char ip[16]; int8_t rssi_dbm; bool eth_link_up; bool retry_pending;
+  }`; `rssi_dbm` is valid only on wifi (`esp_wifi_sta_get_ap_info()`),
+  `eth_link_up` only on qemu_eth, and `retry_pending` only on wifi (true while
+  no IP is held and a reconnect attempt is armed or waiting to be rearmed, the
+  "offline, retry pending" state). Feeds `status` (`REQ-005-05`).
 
 User contract: all calls are non-blocking and safe before IP acquisition; no
 exceptions; the struct is returned by value (POD).
@@ -55,11 +57,18 @@ none - the module is self-contained behind its public contract.
 
 ## Private function description
 
-- WiFi branch (`netif_wifi.cpp`): `wifi_event_handler()` (registered with
+- WiFi branch (`netif.cpp`): `wifi_event_handler()` (registered with
   `extern "C"`): `WIFI_EVENT_STA_GOT_IP` logs the IP;
   `WIFI_EVENT_STA_DISCONNECTED` schedules a reconnect with exponential
   backoff 1 s ... 30 s (capped, indefinite, `REQ-010-02`); IP changes are
-  logged. `WIFI_EVENT_SCAN_DONE` fetches and logs the results of the one-shot
+  logged. `WIFI_EVENT_STA_START` and `wifi_reconnect_timer_cb()` call
+  `esp_wifi_connect()` with a bounded retry; a synchronous failure rearms the
+  reconnect timer with the next backoff. Reconnect/status timer create
+  failures and an initial status timer start failure propagate out of init
+  (`REQ-002-01`); runtime timer start failures are retried a bounded number of
+  times, and if the reconnect timer cannot be armed the periodic status timer
+  retries arming on its next tick while the state reports retry pending.
+  `WIFI_EVENT_SCAN_DONE` fetches and logs the results of the one-shot
   diagnostic scan. `wifi_scan_timer_cb()` starts that scan non-blocking (skipped
   once an IP is held), so the shared `esp_timer` task never blocks for the
   scan's duration. `wifi_start_config()` builds the STA config from

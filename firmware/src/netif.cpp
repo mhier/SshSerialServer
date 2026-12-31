@@ -7,6 +7,7 @@
  * is no runtime teardown. */
 #include "netif.hpp"
 
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 
@@ -40,12 +41,27 @@ bool s_ready = false;
  * doubles per attempt and resets when an IP is acquired. No runtime
  * provisioning, no AP mode, no credentials in NVS. */
 
-bool s_got_ip = false;
-std::uint32_t s_backoff_ms = 1000;
+constexpr std::uint32_t kBackoffMinMs = 1000;
+constexpr std::uint32_t kBackoffMaxMs = 30000;
+constexpr std::uint64_t kStatusPeriodUs = 15000000;
+constexpr int kSyncRetryAttempts = 3;
+
+/* Reconnect state: Idle when online or a connect attempt is in flight,
+ * Pending while the reconnect timer is armed, RetryNeeded when arming failed
+ * and the periodic status timer must try again. */
+enum class WifiReconnectState : std::uint8_t {
+    Idle,
+    Pending,
+    RetryNeeded,
+};
+
+std::atomic<bool> s_got_ip{false};
+std::atomic<std::uint32_t> s_backoff_ms{kBackoffMinMs};
+std::atomic<bool> s_status_running{false};
+std::atomic<WifiReconnectState> s_reconnect_state{WifiReconnectState::Idle};
 esp_timer_handle_t s_reconnect_timer = nullptr;
 esp_timer_handle_t s_status_timer = nullptr;
 esp_timer_handle_t s_scan_timer = nullptr;
-bool s_status_running = false;
 
 /* Diagnostic helpers: name the common disconnect causes, and report what the
  * radio sees while no IP has been acquired. */
@@ -65,20 +81,136 @@ const char *wifi_disconnect_reason_str(std::uint16_t reason)
     }
 }
 
+void wifi_advance_backoff()
+{
+    const std::uint32_t next = s_backoff_ms.load() * 2u;
+    s_backoff_ms.store(next > kBackoffMaxMs ? kBackoffMaxMs : next);
+}
+
+/* Arm the one-shot reconnect timer. An already armed timer is kept; other
+ * start failures are retried a bounded number of times before reporting
+ * failure so the status timer can rearm later. */
+bool wifi_arm_reconnect_timer(std::uint32_t delay_ms)
+{
+    if (s_reconnect_timer == nullptr) {
+        s_reconnect_state.store(WifiReconnectState::RetryNeeded);
+        return false;
+    }
+    for (int attempt = 1; attempt <= kSyncRetryAttempts; ++attempt) {
+        const esp_err_t err = esp_timer_start_once(
+            s_reconnect_timer, static_cast<std::uint64_t>(delay_ms) * 1000u);
+        if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+            s_reconnect_state.store(WifiReconnectState::Pending);
+            return true;
+        }
+        ESP_LOGW(TAG, "reconnect timer start failed (%s), attempt %d/%d",
+                 esp_err_to_name(err), attempt, kSyncRetryAttempts);
+    }
+    ESP_LOGE(TAG, "reconnect timer start failed after %d attempts", kSyncRetryAttempts);
+    s_reconnect_state.store(WifiReconnectState::RetryNeeded);
+    return false;
+}
+
+/* Arm the next reconnect attempt with the current backoff, then advance the
+ * backoff for the following attempt. If arming fails, the state stays
+ * RetryNeeded and the periodic status timer retries arming on its next tick. */
+void wifi_schedule_reconnect()
+{
+    if (s_got_ip.load()) {
+        s_reconnect_state.store(WifiReconnectState::Idle);
+        return;
+    }
+    const std::uint32_t delay_ms = s_backoff_ms.load();
+    if (!wifi_arm_reconnect_timer(delay_ms)) {
+        ESP_LOGE(TAG, "wifi: reconnect timer not armed (%u ms)",
+                 static_cast<unsigned>(delay_ms));
+    }
+    wifi_advance_backoff();
+}
+
+/* Call esp_wifi_connect() and retry a synchronous failure a bounded number of
+ * times. */
+bool wifi_connect_attempt()
+{
+    for (int attempt = 1; attempt <= kSyncRetryAttempts; ++attempt) {
+        const esp_err_t err = esp_wifi_connect();
+        if (err == ESP_OK) {
+            return true;
+        }
+        ESP_LOGW(TAG, "wifi connect failed (%s), attempt %d/%d", esp_err_to_name(err),
+                 attempt, kSyncRetryAttempts);
+    }
+    return false;
+}
+
+/* Ensure the periodic status timer is running. An already running timer counts
+ * as success; other start failures are retried a bounded number of times. */
+esp_err_t wifi_start_status_timer()
+{
+    if (s_status_timer == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_status_running.load()) {
+        return ESP_OK;
+    }
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 1; attempt <= kSyncRetryAttempts; ++attempt) {
+        err = esp_timer_start_periodic(s_status_timer, kStatusPeriodUs);
+        if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+            s_status_running.store(true);
+            return ESP_OK;
+        }
+        ESP_LOGW(TAG, "status timer start failed (%s), attempt %d/%d", esp_err_to_name(err),
+                 attempt, kSyncRetryAttempts);
+    }
+    return err;
+}
+
+void wifi_ensure_status_timer()
+{
+    const esp_err_t err = wifi_start_status_timer();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "wifi: status timer start failed: %s", esp_err_to_name(err));
+    }
+}
+
 void wifi_reconnect_timer_cb(void *)
 {
+    if (s_got_ip.load()) {
+        s_reconnect_state.store(WifiReconnectState::Idle);
+        return;
+    }
+    s_reconnect_state.store(WifiReconnectState::Idle);
+    wifi_ensure_status_timer();
     ESP_LOGI(TAG, "wifi: connection attempt to '%s'", CONFIG_APP_WIFI_SSID);
-    if (esp_wifi_connect() != ESP_OK) {
-        ESP_LOGW(TAG, "wifi reconnect attempt failed");
+    if (!wifi_connect_attempt()) {
+        if (s_got_ip.load()) {
+            s_reconnect_state.store(WifiReconnectState::Idle);
+            return;
+        }
+        ESP_LOGW(TAG, "wifi reconnect attempt failed; reconnecting in %u ms",
+                 static_cast<unsigned>(s_backoff_ms.load()));
+        wifi_schedule_reconnect();
     }
 }
 
 void wifi_status_timer_cb(void *)
 {
-    if (s_got_ip) {
-        esp_timer_stop(s_status_timer);
-        s_status_running = false;
+    if (s_got_ip.load()) {
+        const esp_err_t err = esp_timer_stop(s_status_timer);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "status timer stop failed: %s", esp_err_to_name(err));
+        }
+        s_status_running.store(false);
+        s_reconnect_state.store(WifiReconnectState::Idle);
         return;
+    }
+    if (s_reconnect_state.load() == WifiReconnectState::RetryNeeded) {
+        const std::uint32_t delay_ms = s_backoff_ms.load();
+        if (wifi_arm_reconnect_timer(delay_ms)) {
+            ESP_LOGW(TAG, "wifi: rearmed reconnect in %u ms", static_cast<unsigned>(delay_ms));
+        }
+        wifi_advance_backoff();
     }
     wifi_ap_record_t ap = {};
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
@@ -130,7 +262,7 @@ void wifi_log_scan_results()
 
 void wifi_scan_timer_cb(void *)
 {
-    if (s_got_ip) {
+    if (s_got_ip.load()) {
         return;
     }
     wifi_scan_config_t scan_cfg = {};
@@ -149,8 +281,10 @@ extern "C" void wifi_event_handler(void *arg, esp_event_base_t base, int32_t eve
         /* The driver does not join by itself after esp_wifi_start(); the first
          * join must be started here (the canonical station pattern). */
         ESP_LOGI(TAG, "wifi: station started; connecting to '%s'", CONFIG_APP_WIFI_SSID);
-        if (esp_wifi_connect() != ESP_OK) {
-            ESP_LOGW(TAG, "wifi: initial connect call failed");
+        if (!wifi_connect_attempt()) {
+            ESP_LOGW(TAG, "wifi: initial connect call failed; reconnecting in %u ms",
+                     static_cast<unsigned>(s_backoff_ms.load()));
+            wifi_schedule_reconnect();
         }
         return;
     }
@@ -169,23 +303,13 @@ extern "C" void wifi_event_handler(void *arg, esp_event_base_t base, int32_t eve
     if (event_id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
-    s_got_ip = false;
+    s_got_ip.store(false);
     const auto *ev = static_cast<const wifi_event_sta_disconnected_t *>(data);
     ESP_LOGW(TAG, "wifi disconnected (reason %u: %s); reconnecting in %u ms",
              static_cast<unsigned>(ev->reason), wifi_disconnect_reason_str(ev->reason),
-             static_cast<unsigned>(s_backoff_ms));
-    if (s_reconnect_timer != nullptr) {
-        esp_timer_start_once(s_reconnect_timer,
-                             static_cast<std::uint64_t>(s_backoff_ms) * 1000u);
-    }
-    if (s_status_timer != nullptr && !s_status_running) {
-        esp_timer_start_periodic(s_status_timer, 15000000);
-        s_status_running = true;
-    }
-    s_backoff_ms *= 2;
-    if (s_backoff_ms > 30000) {
-        s_backoff_ms = 30000;
-    }
+             static_cast<unsigned>(s_backoff_ms.load()));
+    wifi_schedule_reconnect();
+    wifi_ensure_status_timer();
 }
 
 extern "C" void wifi_ip_event_handler(void *arg, esp_event_base_t base, int32_t event_id,
@@ -194,11 +318,21 @@ extern "C" void wifi_ip_event_handler(void *arg, esp_event_base_t base, int32_t 
     if (base != IP_EVENT || event_id != IP_EVENT_STA_GOT_IP) {
         return;
     }
-    s_got_ip = true;
-    s_backoff_ms = 1000;
-    if (s_status_running && s_status_timer != nullptr) {
-        esp_timer_stop(s_status_timer);
-        s_status_running = false;
+    s_got_ip.store(true);
+    s_backoff_ms.store(kBackoffMinMs);
+    s_reconnect_state.store(WifiReconnectState::Idle);
+    if (s_reconnect_timer != nullptr) {
+        const esp_err_t stop_err = esp_timer_stop(s_reconnect_timer);
+        if (stop_err != ESP_OK && stop_err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "reconnect timer stop failed: %s", esp_err_to_name(stop_err));
+        }
+    }
+    if (s_status_running.load() && s_status_timer != nullptr) {
+        const esp_err_t stop_err = esp_timer_stop(s_status_timer);
+        if (stop_err != ESP_OK && stop_err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "status timer stop failed: %s", esp_err_to_name(stop_err));
+        }
+        s_status_running.store(false);
     }
     const auto *ev = static_cast<const ip_event_got_ip_t *>(data);
     char ip[16];
@@ -245,6 +379,7 @@ esp_err_t backend_init()
     if (timer_err != ESP_OK) {
         ESP_LOGE(TAG, "reconnect timer create failed: %s", esp_err_to_name(timer_err));
         s_reconnect_timer = nullptr;
+        return timer_err;
     }
 
     esp_timer_create_args_t status_args{};
@@ -254,6 +389,7 @@ esp_err_t backend_init()
     if (status_err != ESP_OK) {
         ESP_LOGE(TAG, "status timer create failed: %s", esp_err_to_name(status_err));
         s_status_timer = nullptr;
+        return status_err;
     }
 
     esp_timer_create_args_t scan_args{};
@@ -283,9 +419,10 @@ esp_err_t backend_init()
     ESP_LOGI(TAG, "wifi: joining '%s' (WPA2-PSK minimum)", CONFIG_APP_WIFI_SSID);
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    if (s_status_timer != nullptr) {
-        esp_timer_start_periodic(s_status_timer, 15000000);
-        s_status_running = true;
+    const esp_err_t status_start_err = wifi_start_status_timer();
+    if (status_start_err != ESP_OK) {
+        ESP_LOGE(TAG, "status timer start failed: %s", esp_err_to_name(status_start_err));
+        return status_start_err;
     }
     if (s_scan_timer != nullptr) {
         esp_timer_start_once(s_scan_timer, 6000000);
@@ -451,12 +588,14 @@ LinkInfo netif_get_link()
 #endif
     info.has_ip = netif_get_ip_str(info.ip, sizeof(info.ip));
 #if CONFIG_APP_NET_BACKEND_WIFI
-    if (s_got_ip) {
+    if (s_got_ip.load()) {
         wifi_ap_record_t ap = {};
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
             info.rssi_dbm = ap.rssi;
         }
     }
+    info.retry_pending =
+        !s_got_ip.load() && s_reconnect_state.load() != WifiReconnectState::Idle;
 #endif
     return info;
 }

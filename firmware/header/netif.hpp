@@ -18,13 +18,16 @@ enum class NetBackend : std::uint8_t {
 
 /* Snapshot of the link state (POD, returned by value); feeds `status`
  * (REQ-005-05). rssi_dbm is valid only on the wifi backend, eth_link_up only
- * on the qemu_eth backend. */
+ * on the qemu_eth backend. retry_pending is valid only on the wifi backend:
+ * true while no IP is held and a reconnect attempt is armed or being
+ * rearmed. */
 struct LinkInfo {
     NetBackend backend;
     bool has_ip;
     char ip[16];
     std::int8_t rssi_dbm;
     bool eth_link_up;
+    bool retry_pending;
 };
 
 /* Bring up the selected backend. Called once from app_main (boot step 4);
