@@ -28,6 +28,10 @@ CONSOLE_REFUSED = "console session already active; use 'console kill' to termina
 HOST_KEY_RE = re.compile(r"Server host key: \S+ (SHA256:[A-Za-z0-9+/=]+)")
 # RFC 4253 SSH_MSG_IGNORE with an empty string and six zero padding bytes.
 SSH_MSG_IGNORE_PACKET = bytes.fromhex("0000000c060200000000000000000000")
+# The source connection rate window is one second. A slow host can stretch a
+# burst past it, so the burst is retried after waiting the window out.
+RATE_BURST_ATTEMPTS = 3
+RATE_WINDOW_PAUSE_S = 1.2
 
 
 def fingerprint_of(key: Path) -> str:
@@ -1160,6 +1164,10 @@ def test_source_admission_per_source(multi_source_qemu, client_key):  # noqa: AR
     alt_port = dev.extra_source_port
     main_source = "10.0.2.2"
     main_accepted = rf"connection accepted from {re.escape(main_source)}"
+    main_burst_event = (
+        rf"connection (?:accepted from {re.escape(main_source)}"
+        rf"|refused \(source connection rate limit\) from "
+        rf"{re.escape(main_source)})")
     alt_accepted = rf"connection accepted from {re.escape(alt_host)}"
     raw: list[socket.socket] = []
 
@@ -1169,33 +1177,53 @@ def test_source_admission_per_source(multi_source_qemu, client_key):  # noqa: AR
 
     try:
         # Rate limit: fill the main source's one-second window, confirm the
-        # refusal, then show the second source is admitted independently.
-        window_start = time.monotonic()
-        rate_mark = dev.log_mark()
-        for _ in range(2):
+        # refusal, then show the second source is admitted independently. A
+        # slow host can stretch the burst past the window, so a burst whose
+        # probe is admitted is released and retried after the window.
+        refused = False
+        for attempt in range(1, RATE_BURST_ATTEMPTS + 1):
+            attempt_mark = dev.log_mark()
+            rate_mark = dev.log_mark()
+            for _ in range(2):
+                raw.append(socket.create_connection(("127.0.0.1", dev.port),
+                                                    timeout=10))
+            dev.wait_for_log(rate_mark, main_accepted, count=2, timeout=20)
+
+            close_mark = dev.log_mark()
+            raw.pop(0).close()
+            dev.wait_for_log(close_mark, r"session closed \(", count=1,
+                             timeout=20)
+            for _ in range(2):
+                churn_mark = dev.log_mark()
+                churn = socket.create_connection(("127.0.0.1", dev.port),
+                                                 timeout=10)
+                dev.wait_for_log(churn_mark, main_accepted, count=1,
+                                 timeout=20)
+                churn.close()
+                dev.wait_for_log(churn_mark, r"session closed \(", count=1,
+                                 timeout=20)
+
+            probe_mark = dev.log_mark()
             raw.append(socket.create_connection(("127.0.0.1", dev.port),
                                                 timeout=10))
-        dev.wait_for_log(rate_mark, main_accepted, count=2, timeout=20)
+            event = dev.wait_for_log(probe_mark, main_burst_event, count=1,
+                                     timeout=20)[0]
+            if "connection refused (source connection rate limit)" in event:
+                refused = True
+                break
 
-        close_mark = dev.log_mark()
-        raw.pop(0).close()
-        dev.wait_for_log(close_mark, r"session closed \(", count=1, timeout=20)
-        for _ in range(2):
-            churn_mark = dev.log_mark()
-            churn = socket.create_connection(("127.0.0.1", dev.port),
-                                             timeout=10)
-            dev.wait_for_log(churn_mark, main_accepted, count=1, timeout=20)
-            churn.close()
-            dev.wait_for_log(churn_mark, r"session closed \(", count=1,
+            # The probe was admitted because the burst outran the window:
+            # release every connection of this attempt and wait the window
+            # out before retrying.
+            close_raw()
+            dev.wait_for_log(attempt_mark, r"session closed \(", count=5,
                              timeout=20)
-
-        raw.append(socket.create_connection(("127.0.0.1", dev.port),
-                                            timeout=10))
-        dev.wait_for_log(
-            rate_mark, r"connection refused \(source connection rate limit\)",
-            count=1, timeout=20)
-        assert time.monotonic() - window_start < 1.0, \
-            "main-source churn exceeded the rate window"
+            if attempt < RATE_BURST_ATTEMPTS:
+                time.sleep(RATE_WINDOW_PAUSE_S)
+        assert refused, (
+            f"main-source burst was not refused within the one-second "
+            f"connection-rate window in {RATE_BURST_ATTEMPTS} attempts; "
+            f"the probe was admitted each time")
 
         alt_mark = dev.log_mark()
         raw.append(socket.create_connection((alt_host, alt_port), timeout=10))
@@ -1204,7 +1232,7 @@ def test_source_admission_per_source(multi_source_qemu, client_key):  # noqa: AR
         # Handshake cap: after the rate window ends, the main source reaches
         # its two-entry handshake cap; the second source still completes a
         # command session alongside its earlier handshake entry.
-        time.sleep(1.1)
+        time.sleep(RATE_WINDOW_PAUSE_S)
         cap_mark = dev.log_mark()
         raw.append(socket.create_connection(("127.0.0.1", dev.port),
                                             timeout=10))

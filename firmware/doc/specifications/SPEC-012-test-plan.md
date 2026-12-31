@@ -199,6 +199,11 @@ device keeps serving, `REQ-003-04`).
   `CONFIG_APP_SSH_CMD_MAX_LEN` bytes, hex-encoded; the bridge tests feed in
   240-byte chunks. `qemu_uart_tx` drains up to 64 pending stub TX bytes per
   call and replies `tx: <hex>`.
+- Host precondition for the per-source admission test (`QEMU-12`): a distinct
+  non-loopback local IPv4 address is required for the second QEMU source
+  forward. Without one the test is skipped (`pytest.skip`); the skip is a
+  coverage gap for the per-source handshake and connection-rate limits, not
+  evidence that they are covered.
 - Timing: boot timeout >= 5 s, longer only for scp/rollback and concurrent
   cases (`REQ-012-05`); fresh flash image per run unless the test checks
   persistence; no manual steps, no fixed host IP beyond the QEMU user-mode
@@ -235,7 +240,9 @@ contaminate each other.
 Review-gap coverage added: parallel console key lockout (QEMU-04); a waiting
 upload behind a failed or aborted upload, connection-limit refusal,
 stalled-session isolation, per-source admission limits checked from two
-source addresses, host-key regeneration during a parallel handshake and
+source addresses when the host provides a distinct non-loopback local IPv4
+address (otherwise the test is skipped and the per-source limits remain a
+coverage gap, see above), host-key regeneration during a parallel handshake and
 active sessions, FIFO admission order, release of the command slot at the
 exit status, blocked admission while a reboot is pending and release of a
 waiting client that disconnects before admission (QEMU-12); input before the
