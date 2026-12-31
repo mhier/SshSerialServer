@@ -53,16 +53,18 @@ device keeps serving, `REQ-003-04`).
   interrupt/timer state across a software reset: the second-stage bootloader
   intermittently stalls, and the boot after a software reset can crash in
   ESP-IDF startup (Guru Meditation) before app_main, crash-looping until the
-  board is power-cycled. The harness therefore treats software resets as
-  best-effort: `QemuDevice.reboot()` waits for the device's own reboot marker
-  (a stale "boot complete" line of an earlier boot cannot match) and falls
-  back to a power cycle of the same flash image immediately on a stall or a
-  crash; the persisted state and the assertions are identical. A crashed
-  first boot of an updated image also makes the bootloader roll back
-  correctly (the image never marked itself valid) - a false rollback: the
-  fixture-based tests run on a rollback-disabled base image, and
-  test_rollback, which verifies the rollback state machine, retries its
-  update on a false rollback.
+  board is power-cycled. Only this emulated failure is recovered: when a boot
+  that started from `rst:0xc (SW_CPU_RESET)` neither completes nor stays
+  healthy, the harness power-cycles the same flash image. `QemuDevice.reboot()`
+  waits for the device's own reboot marker (a stale "boot complete" line of an
+  earlier boot cannot match) before the reset is awaited, and
+  `wait_after_restart()` awaits the expected line again on the fallback boot;
+  a firmware that never restarts or never prints the expected line fails the
+  test instead of being masked by the power cycle. A crashed first boot of an
+  updated image also makes the bootloader roll back correctly (the image never
+  marked itself valid) - a false rollback: the fixture-based tests run on a
+  rollback-disabled base image, and test_rollback, which verifies the rollback
+  state machine, retries its update on a false rollback.
 - Prerequisites: the ESP-IDF checkout and the tools directory the build
   resolves or installs itself (`SPEC-001-10`); QEMU is the `qemu-xtensa`
   `on_request` tool of that installation and is added by the build when it is

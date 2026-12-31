@@ -57,6 +57,9 @@ QEMU_ESP32_EFUSE = bytes.fromhex(
 # app_main; every further software-reset boot then crashes as well, until
 # the board is power-cycled (a fresh QEMU process).
 CRASH_RE = re.compile(r"Guru Meditation Error")
+# Reset cause line printed by the ROM on every boot; a firmware restart shows
+# SW_CPU_RESET, a harness power cycle shows POWERON_RESET.
+RESET_RE = re.compile(r"rst:0x[0-9a-f]+ \((SW_CPU_RESET|POWERON_RESET)\)")
 
 
 class QemuCrash(Exception):
@@ -439,23 +442,59 @@ class QemuDevice:
     def reboot(self, client_key: Path) -> None:
         """Request a restart over SSH and wait for the next boot.
 
-        Espressif's QEMU esp32 machine intermittently stalls the second-stage
-        bootloader after a software reset (the partition table is printed,
-        then nothing), and the boot after a software reset can crash in
-        ESP-IDF startup (Guru Meditation, CRASH_RE). Both cases fall back to
-        a power cycle immediately; it shows the same persisted state, which
-        is what the tests assert.
-
         The device's own reboot marker is waited for first: an earlier boot
         may have left an unconsumed "boot complete" line in the buffer, and
         matching that stale line would return before this reboot happened.
-        The marker can only be printed after the command was dispatched."""
+        The marker can only be printed after the command was dispatched, so
+        a firmware that never restarts fails the wait instead of being
+        papered over by a power cycle.
+
+        Espressif's QEMU esp32 machine intermittently stalls the second-stage
+        bootloader after a software reset (the partition table is printed,
+        then nothing), and the boot after a software reset can crash in
+        ESP-IDF startup (Guru Meditation, CRASH_RE). Only such an unfinished
+        software-reset boot falls back to a power cycle; see
+        wait_boot_after_restart()."""
         try:
             ssh_run(client_key, self.port, "reboot", timeout=30)
-            self.wait_for(r"reboot requested; restarting", timeout=60,
-                          watch_crash=True)
-            self.wait_for(r"boot complete", timeout=60, watch_crash=True)
-        except (subprocess.TimeoutExpired, pytest.fail.Exception, QemuCrash):
+        except subprocess.TimeoutExpired:
+            pass  # the reset drops the connection; the marker proves dispatch
+        self.wait_for(r"reboot requested; restarting", timeout=60,
+                      watch_crash=True)
+        self.wait_boot_after_restart()
+
+    def _emulated_reset_unfinished(self) -> bool:
+        """True when the current boot started from a firmware software reset
+        and never reached "boot complete".
+
+        Only this emulator failure (the ESP32 machine does not fully reset
+        its timer and interrupt state, SPEC-012) justifies the power-cycle
+        fallback. A boot that completed, or a device that never software-
+        reset, is a firmware defect the test has to report."""
+        with self._cond:
+            reset_index = -1
+            soft_reset = False
+            complete_index = -1
+            for index, line in enumerate(self._lines):
+                match = RESET_RE.search(line)
+                if match:
+                    reset_index = index
+                    soft_reset = match.group(1) == "SW_CPU_RESET"
+                elif "boot complete" in line:
+                    complete_index = index
+            return soft_reset and reset_index > complete_index
+
+    def wait_boot_after_restart(self, timeout: float = 60) -> None:
+        """Wait for the boot that follows a firmware software reset.
+
+        Falls back to a power cycle only when the emulated software-reset
+        boot stalls or crashes, and the fallback boot has to reach "boot
+        complete" as well; a missing restart is never masked."""
+        try:
+            self.wait_for(r"boot complete", timeout=timeout, watch_crash=True)
+        except (pytest.fail.Exception, QemuCrash):
+            if not self._emulated_reset_unfinished():
+                raise
             self.power_cycle()
 
     def _stop_process(self) -> None:
@@ -492,13 +531,18 @@ def wait_after_restart(device: QemuDevice, pattern: str,
                        timeout: float = 120) -> None:
     """Wait for a line expected after a firmware-initiated restart.
 
-    Falls back to a power cycle when the emulated boot stalls or crashes
-    (see QemuDevice.reboot); the tests assert on the log, which keeps both
-    boots."""
+    Falls back to a power cycle only when the emulated software-reset boot
+    stalls or crashes (see QemuDevice.reboot); the expected line is then
+    awaited again on the fallback boot, so a firmware that never restarts or
+    never prints the line fails the test."""
     try:
         device.wait_for(pattern, timeout=timeout, watch_crash=True)
     except (pytest.fail.Exception, QemuCrash):
+        if not device._emulated_reset_unfinished():
+            raise
+        mark = device.log_mark()
         device.power_cycle()
+        device.wait_for_log(mark, pattern, timeout=timeout, watch_crash=True)
 
 
 @pytest.fixture

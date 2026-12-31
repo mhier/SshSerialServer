@@ -20,7 +20,7 @@ from pathlib import Path
 import paramiko
 import pytest
 
-from conftest import (OTA_REBOOT_MARK, QemuCrash, QemuDevice, RUN_DIR,  # noqa: F401
+from conftest import (OTA_REBOOT_MARK, QemuDevice, RUN_DIR,  # noqa: F401
                       make_flash_image, ssh_args, ssh_run)
 
 FEED_CHUNK_BYTES = 240
@@ -274,12 +274,9 @@ def handshake_qemu(images, request):
 
 
 def _wait_after_reboot(device: QemuDevice) -> None:
-    """Wait for the next boot, falling back to a power cycle on the QEMU
-    soft-reset crash/stall exactly as the harness does."""
-    try:
-        device.wait_for(r"boot complete", timeout=60, watch_crash=True)
-    except (pytest.fail.Exception, QemuCrash):
-        device.power_cycle()
+    """Wait for the next boot, falling back to a power cycle only on the
+    emulated soft-reset crash/stall exactly as the harness does."""
+    device.wait_boot_after_restart()
 
 
 # --- QEMU-12: concurrent sessions ---------------------------------------------
