@@ -1116,42 +1116,72 @@ def test_preauth_reconnect_rate_limit(qemu, client_key):
     """QEMU-12: immediate reconnect churn is refused until the rate window ends."""
     dev = qemu
     raw: list[socket.socket] = []
-    churned = None
-    rejected = None
+
+    def close_raw() -> None:
+        while raw:
+            raw.pop().close()
+
     try:
-        mark = dev.log_mark()
-        for _ in range(2):
-            raw.append(socket.create_connection(("127.0.0.1", dev.port), timeout=10))
-        dev.wait_for_log(mark, r"connection accepted from", count=2, timeout=20)
+        # The rate window is one second; a slow host can stretch the burst
+        # past it, so a burst whose probe is admitted is released and retried
+        # after the window. Refusal coverage stays mandatory.
+        refused = False
+        for attempt in range(1, RATE_BURST_ATTEMPTS + 1):
+            attempt_mark = dev.log_mark()
+            for _ in range(2):
+                raw.append(socket.create_connection(("127.0.0.1", dev.port),
+                                                    timeout=10))
+            dev.wait_for_log(attempt_mark, r"connection accepted from",
+                             count=2, timeout=20)
 
-        raw.pop(0).close()
-        dev.wait_for_log(mark, r"session closed \(", count=1, timeout=20)
-        for _ in range(2):
-            churn_mark = dev.log_mark()
-            churned = socket.create_connection(("127.0.0.1", dev.port), timeout=10)
-            dev.wait_for_log(churn_mark, r"connection accepted from", count=1,
+            raw.pop(0).close()
+            dev.wait_for_log(attempt_mark, r"session closed \(", count=1,
                              timeout=20)
-            churned.close()
-            churned = None
-            dev.wait_for_log(churn_mark, r"session closed \(", count=1, timeout=20)
+            for _ in range(2):
+                churn_mark = dev.log_mark()
+                churn = socket.create_connection(("127.0.0.1", dev.port),
+                                                 timeout=10)
+                dev.wait_for_log(churn_mark, r"connection accepted from",
+                                 count=1, timeout=20)
+                churn.close()
+                dev.wait_for_log(churn_mark, r"session closed \(", count=1,
+                                 timeout=20)
 
-        rejected = socket.create_connection(("127.0.0.1", dev.port), timeout=10)
-        dev.wait_for_log(
-            mark, r"connection refused \(source connection rate limit\)",
-            count=1, timeout=20)
-        rejected.close()
-        rejected = None
+            probe_mark = dev.log_mark()
+            raw.append(socket.create_connection(("127.0.0.1", dev.port),
+                                                timeout=10))
+            event = dev.wait_for_log(
+                probe_mark,
+                r"connection (?:accepted from|refused \(source connection "
+                r"rate limit\))",
+                count=1, timeout=20)[0]
+            if "connection refused (source connection rate limit)" in event:
+                refused = True
+                break
 
-        time.sleep(1.1)
+            # The probe was admitted because the burst outran the window:
+            # release every connection of this attempt and wait the window
+            # out before retrying.
+            close_raw()
+            dev.wait_for_log(attempt_mark, r"session closed \(", count=5,
+                             timeout=20)
+            if attempt < RATE_BURST_ATTEMPTS:
+                time.sleep(RATE_WINDOW_PAUSE_S)
+        assert refused, (
+            f"reconnect churn was not refused within the one-second "
+            f"connection-rate window in {RATE_BURST_ATTEMPTS} attempts; "
+            f"the probe was admitted each time")
+
+        # Release the connections the refused attempt left open and let the
+        # window expire, so the next normal session is admitted.
+        close_raw()
+        dev.wait_for_log(attempt_mark, r"session closed \(", count=4,
+                         timeout=20)
+        time.sleep(RATE_WINDOW_PAUSE_S)
         status = ssh_run(client_key, dev.port, "status")
         assert status.returncode == 0, status.stderr
     finally:
-        if churned is not None:
-            churned.close()
-        if rejected is not None:
-            rejected.close()
-        for sock in raw:
-            sock.close()
+        close_raw()
 
 
 def test_source_admission_per_source(multi_source_qemu, client_key):  # noqa: ARG001
