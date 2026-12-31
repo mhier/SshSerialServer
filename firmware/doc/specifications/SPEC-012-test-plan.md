@@ -54,17 +54,21 @@ device keeps serving, `REQ-003-04`).
   intermittently stalls, and the boot after a software reset can crash in
   ESP-IDF startup (Guru Meditation) before app_main, crash-looping until the
   board is power-cycled. Only this emulated failure is recovered: when a boot
-  that started from `rst:0xc (SW_CPU_RESET)` neither completes nor stays
-  healthy, the harness power-cycles the same flash image. `QemuDevice.reboot()`
-  waits for the device's own reboot marker (a stale "boot complete" line of an
-  earlier boot cannot match) before the reset is awaited, and
-  `wait_after_restart()` awaits the expected line again on the fallback boot;
-  a firmware that never restarts or never prints the expected line fails the
-  test instead of being masked by the power cycle. A crashed first boot of an
-  updated image also makes the bootloader roll back correctly (the image never
-  marked itself valid) - a false rollback: the fixture-based tests run on a
-  rollback-disabled base image, and test_rollback, which verifies the rollback
-  state machine, retries its update on a false rollback.
+  that started from `rst:0xc (SW_CPU_RESET)` stalls, crashes or stays
+  incomplete, the harness power-cycles the same flash image. `QemuDevice.reboot()`
+  first waits strictly for the device's own reboot marker (a stale "boot
+  complete" line of an earlier boot cannot match); a firmware that never
+  restarts fails that wait and the power cycle never masks it.
+  `wait_after_restart()` strictly awaits the expected line again on the
+  fallback boot and reports its absence as an explicit fallback-boot failure
+  with the fallback boot log. Ordinary tests do not catch that failure, so a
+  firmware that never prints the expected line fails; only test_rollback
+  catches it for the known emulator false rollback, after checking that the
+  fallback boot really runs the rolled-back app0 image, and then retries the
+  update. A crashed first boot of an updated image also makes the bootloader
+  roll back correctly (the image never marked itself valid): the
+  fixture-based tests run on a rollback-disabled base image, while
+  test_rollback exercises the rollback state machine with v1/v2r.
 - Prerequisites: the ESP-IDF checkout and the tools directory the build
   resolves or installs itself (`SPEC-001-10`); QEMU is the `qemu-xtensa`
   `on_request` tool of that installation and is added by the build when it is

@@ -67,6 +67,21 @@ class QemuCrash(Exception):
     was expected."""
 
 
+class FallbackBootMissed(pytest.fail.Exception):
+    """The power-cycle fallback boot completed without the expected line.
+
+    Raised only after the emulator fallback ran. test_rollback catches this
+    for the known false rollback; every other caller fails the test with the
+    fallback boot log."""
+
+    def __init__(self, pattern: str, log: str):
+        self.pattern = pattern
+        self.log = log
+        super().__init__(
+            f"expected {pattern!r} missing after power-cycle fallback; "
+            f"fallback boot log:\n{log}")
+
+
 def _free_port() -> int:
     """A host port that is free right now (QEMU user-mode forwarding)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -425,19 +440,20 @@ class QemuDevice:
                         f"on QEMU {self.name}")
                 self._cond.wait(min(remaining, 0.5))
 
-    def boot(self) -> None:
+    def boot(self, timeout: float = BOOT_TIMEOUT_S) -> None:
         """Wait until the firmware is up and the emulated Ethernet has an IP
         (SSH is only reachable from the host after DHCP)."""
-        self.wait_for(r"boot complete")
-        self.wait_for(r"netif: ethernet IP: \d+\.\d+\.\d+\.\d+")
+        self.wait_for(r"boot complete", timeout=timeout)
+        self.wait_for(r"netif: ethernet IP: \d+\.\d+\.\d+\.\d+",
+                      timeout=timeout)
 
-    def power_cycle(self) -> None:
+    def power_cycle(self, timeout: float = BOOT_TIMEOUT_S) -> None:
         """Restart the QEMU process on the same flash image and wait for the
         boot. The flash file holds the persisted state, so this is a power
         cycle of the emulated board."""
         self._stop_process()
         self._start()
-        self.boot()
+        self.boot(timeout=timeout)
 
     def reboot(self, client_key: Path) -> None:
         """Request a restart over SSH and wait for the next boot.
@@ -495,7 +511,7 @@ class QemuDevice:
         except (pytest.fail.Exception, QemuCrash):
             if not self._emulated_reset_unfinished():
                 raise
-            self.power_cycle()
+            self.power_cycle(timeout=timeout)
 
     def _stop_process(self) -> None:
         """Stop QEMU including the whole process group (idf.py -> qemu)."""
@@ -533,16 +549,22 @@ def wait_after_restart(device: QemuDevice, pattern: str,
 
     Falls back to a power cycle only when the emulated software-reset boot
     stalls or crashes (see QemuDevice.reboot); the expected line is then
-    awaited again on the fallback boot, so a firmware that never restarts or
-    never prints the line fails the test."""
+    awaited again on the fallback boot. Its absence raises FallbackBootMissed
+    with the fallback boot log, so an ordinary caller fails the test instead
+    of the power cycle masking the missing line."""
     try:
         device.wait_for(pattern, timeout=timeout, watch_crash=True)
     except (pytest.fail.Exception, QemuCrash):
         if not device._emulated_reset_unfinished():
             raise
         mark = device.log_mark()
-        device.power_cycle()
-        device.wait_for_log(mark, pattern, timeout=timeout, watch_crash=True)
+        device.power_cycle(timeout=timeout)
+        try:
+            device.wait_for_log(mark, pattern, timeout=timeout,
+                                watch_crash=True)
+        except pytest.fail.Exception as exc:
+            raise FallbackBootMissed(pattern,
+                                     device.log_since(mark)) from exc
 
 
 @pytest.fixture

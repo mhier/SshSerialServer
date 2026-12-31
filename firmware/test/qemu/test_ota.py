@@ -3,8 +3,9 @@
 
 import re
 
-from conftest import (QemuDevice, RUN_DIR, make_flash_image, scp_put,  # noqa: F401
-                      scp_put_ota, ssh_run, wait_after_restart)
+from conftest import (FallbackBootMissed, QemuDevice, RUN_DIR,  # noqa: F401
+                      make_flash_image, scp_put, scp_put_ota, ssh_run,
+                      wait_after_restart)
 
 
 def test_scp_ota(qemu, images, client_key):  # noqa: ARG001
@@ -69,14 +70,21 @@ def test_rollback(images, client_key, tmp_path):  # noqa: ARG001
         dev.boot()
 
         # Upload the rollback-test image via OTA; it reboots into v2r (app1).
-        # The QEMU soft-reset crash can make the first v2r boot crash before
-        # it marks itself valid, and the bootloader then correctly rolls back
-        # to v1 (a false rollback): retry the update in that case.
+        # The QEMU soft-reset failure can make the first v2r boot crash before
+        # it marks itself valid, and the power-cycle fallback then boots the
+        # rolled-back v1 (a false rollback), so the v2r banner is absent:
+        # retry the update only after verifying that rollback to app0.
         v2r_app, _ = images["v2r"]
         status = ""
         for _attempt in range(3):
             scp_put_ota(client_key, dev.port, v2r_app)
-            wait_after_restart(dev, r"health marking DISABLED")
+            try:
+                wait_after_restart(dev, r"health marking DISABLED")
+            except FallbackBootMissed:
+                status = ssh_run(client_key, dev.port, "status").stdout
+                if "ota_slot: app0" not in status:
+                    raise
+                continue
             status = ssh_run(client_key, dev.port, "status").stdout
             if "ota_slot: app1" in status:
                 break
