@@ -285,16 +285,16 @@ TEST_CASE("request classification: exec console and serial claim the console slo
           "[REQ-003-05][REQ-005-01][REQ-008-02]")
 {
     using cmd_core::RequestClass;
-    REQUIRE(cmd_core::classify_request(false, false, false, "console") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "console", kMaxLen) ==
             RequestClass::Console);
-    REQUIRE(cmd_core::classify_request(false, false, false, "serial") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "serial", kMaxLen) ==
             RequestClass::Console);
-    REQUIRE(cmd_core::classify_request(false, false, false, "  CoNsOlE  ") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "  CoNsOlE  ", kMaxLen) ==
             RequestClass::Console);
-    REQUIRE(cmd_core::classify_request(false, false, false, "\tserial\t") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "\tserial\t", kMaxLen) ==
             RequestClass::Console);
     /* A shell request with a PTY opens the bridge automatically. */
-    REQUIRE(cmd_core::classify_request(true, true, false, "") ==
+    REQUIRE(cmd_core::classify_request(true, true, false, "", kMaxLen) ==
             RequestClass::Console);
 }
 
@@ -302,22 +302,22 @@ TEST_CASE("request classification: commands, shell without PTY and scp use the c
           "[REQ-003-05][REQ-005-01]")
 {
     using cmd_core::RequestClass;
-    REQUIRE(cmd_core::classify_request(false, false, false, "status") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "status", kMaxLen) ==
             RequestClass::Command);
-    REQUIRE(cmd_core::classify_request(false, true, false, "fan") ==
+    REQUIRE(cmd_core::classify_request(false, true, false, "fan", kMaxLen) ==
             RequestClass::Command);
-    REQUIRE(cmd_core::classify_request(false, false, false, "restart") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "restart", kMaxLen) ==
             RequestClass::Command);
     /* shell without PTY prints the help text in the command slot. */
-    REQUIRE(cmd_core::classify_request(true, false, false, "") ==
+    REQUIRE(cmd_core::classify_request(true, false, false, "", kMaxLen) ==
             RequestClass::Command);
     /* scp claims the command slot, including when an exec string is present. */
-    REQUIRE(cmd_core::classify_request(false, false, true, "") ==
+    REQUIRE(cmd_core::classify_request(false, false, true, "", kMaxLen) ==
             RequestClass::Command);
-    REQUIRE(cmd_core::classify_request(false, false, true, "scp -t /firmware.bin") ==
+    REQUIRE(cmd_core::classify_request(false, false, true, "scp -t /firmware.bin", kMaxLen) ==
             RequestClass::Command);
     /* No session request at all closes in the command slot. */
-    REQUIRE(cmd_core::classify_request(false, false, false, "") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "", kMaxLen) ==
             RequestClass::Command);
 }
 
@@ -327,13 +327,40 @@ TEST_CASE("request classification: console kill and rejected console forms use t
     using cmd_core::RequestClass;
     /* Only the bare bridge verb claims the console slot: console kill must
      * run in the command slot so it can terminate the active bridge. */
-    REQUIRE(cmd_core::classify_request(false, false, false, "console kill") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "console kill", kMaxLen) ==
             RequestClass::Command);
-    REQUIRE(cmd_core::classify_request(false, false, false, "serial kill") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "serial kill", kMaxLen) ==
             RequestClass::Command);
-    REQUIRE(cmd_core::classify_request(false, false, false, "console kill extra") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "console kill extra", kMaxLen) ==
             RequestClass::Command);
-    REQUIRE(cmd_core::classify_request(false, false, false, "console bogus") ==
+    REQUIRE(cmd_core::classify_request(false, false, false, "console bogus", kMaxLen) ==
+            RequestClass::Command);
+}
+
+TEST_CASE("request classification: over-long padded console verb is a command request",
+          "[REQ-003-05][REQ-005-07]")
+{
+    using cmd_core::RequestClass;
+    /* A padded bare console/serial within the cap is still the bridge. */
+    const std::string console_at_cap = std::string("console").append(kMaxLen - 7, ' ');
+    REQUIRE(console_at_cap.size() == kMaxLen);
+    REQUIRE(cmd_core::classify_request(false, false, false, console_at_cap, kMaxLen) ==
+            RequestClass::Console);
+    const std::string serial_at_cap = std::string("serial").append(kMaxLen - 6, ' ');
+    REQUIRE(serial_at_cap.size() == kMaxLen);
+    REQUIRE(cmd_core::classify_request(false, false, false, serial_at_cap, kMaxLen) ==
+            RequestClass::Console);
+    /* One byte over the cap is a command request so the parser rejects it
+     * with the existing length error instead of opening the bridge. */
+    const std::string console_over_cap = console_at_cap + " ";
+    REQUIRE(console_over_cap.size() == kMaxLen + 1);
+    REQUIRE(cmd_core::classify_request(false, false, false, console_over_cap, kMaxLen) ==
+            RequestClass::Command);
+    const auto parsed = cmd_core::parse(console_over_cap, kMaxLen, false);
+    REQUIRE(parsed.error == "command too long");
+    REQUIRE(parsed.exit_status != 0);
+    const std::string serial_over_cap = serial_at_cap + " ";
+    REQUIRE(cmd_core::classify_request(false, false, false, serial_over_cap, kMaxLen) ==
             RequestClass::Command);
 }
 

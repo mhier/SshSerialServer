@@ -119,17 +119,23 @@ command is reachable by any other route (no UART keys, no HTTP, no menu,
 Request classification (pure helper in `ssh_commands_core`, host-tested): a
 console request is a shell request with a PTY or an exec `console`/`serial`;
 every other exec command, a shell request without a PTY (help text) and an
-scp upload are command requests. The SSH server uses the classification to
-claim the console slot or to queue for the command slot (`SPEC-006`);
-`ssh_commands_start()` is never called for a console request. Subsystem
-requests are refused by the SSH channel-request callback before
+scp upload are command requests. The `CONFIG_APP_SSH_CMD_MAX_LEN` bound is
+enforced before classification: an exec command longer than the cap is a
+command request (never the bridge), so even a padded bare `console`/`serial`
+reaches the parser and is rejected as too long. The SSH server uses the
+classification to claim the console slot or to queue for the command slot
+(`SPEC-006`); `ssh_commands_start()` is never called for a console request.
+Subsystem requests are refused by the SSH channel-request callback before
 classification (integration-level, not part of `classify_request()`; see
 `SPEC-006` and `SPEC-012`).
 
 ## Parser rules (`REQ-005-02`, `REQ-005-07`)
 
 - Command length bounded by `CONFIG_APP_SSH_CMD_MAX_LEN` (default 1024 B);
-  an over-long command is rejected with a clear error, never overflowing.
+  an over-long command is rejected with a clear error, never overflowing. The
+  bound is enforced before request classification and at the session command
+  buffer, which keeps one byte beyond the cap so an over-long padded verb is
+  rejected by the parser instead of being truncated into a valid command.
 - Value-less sub-commands (`fan on`/`fan off`, `key list`, `console kill` /
   `serial kill`) reject extra arguments like every other sub-command.
 - `console kill` (also accepted via the `serial` alias as `serial kill`)

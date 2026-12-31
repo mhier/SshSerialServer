@@ -89,15 +89,17 @@ std::optional<std::int32_t> parse_uint(std::string_view tok);
  *   Command  every other exec command (including `console kill`), a shell
  *            request without a PTY and an scp upload.
  * scp_requested is the WS_SCP_INIT outcome of wolfSSH_accept; exec_command is
- * empty when no exec was requested. Subsystem requests are refused before the
- * classification. */
+ * empty when no exec was requested. A command longer than max_len is never
+ * classified as Console; it returns Command so the parser rejects it as too
+ * long instead of opening the bridge. Subsystem requests are refused before
+ * the classification. */
 enum class RequestClass : std::uint8_t {
     Console,
     Command,
 };
 
 RequestClass classify_request(bool shell_requested, bool pty_requested, bool scp_requested,
-                              std::string_view exec_command);
+                              std::string_view exec_command, std::size_t max_len);
 
 /* --- The command table (SPEC-007) -------------------------------------------
  * The static table feeds help generation only; it does not drive parsing or

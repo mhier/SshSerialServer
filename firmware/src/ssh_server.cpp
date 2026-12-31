@@ -405,11 +405,14 @@ void SessionCtx::set_exec_command(const char *command, word32 length)
         exec_command[0] = '\0';
         return;
     }
-    constexpr std::size_t kMaxStored = config::kCmdMaxLen + 1;
-    const std::size_t copied = (length > kMaxStored) ? kMaxStored : length;
-    std::memcpy(exec_command, command, copied);
-    exec_command[copied] = '\0';
-    exec_len = copied;
+    /* Enforce the length cap at the storage boundary: commands at or below
+     * kCmdMaxLen are copied verbatim, over-long ones keep exactly one byte
+     * beyond the cap so the classifier and parser both recognise them as too
+     * long instead of truncating a padded verb into a valid command. */
+    const std::size_t stored = (length > config::kCmdMaxLen) ? config::kCmdMaxLen + 1 : length;
+    std::memcpy(exec_command, command, stored);
+    exec_command[stored] = '\0';
+    exec_len = stored;
 }
 
 /* --- Authentication (REQ-003-03) --------------------------------------------
@@ -1057,7 +1060,8 @@ void admit_command(Connection &conn)
 void start_request(Connection &conn, bool scp, std::uint32_t now)
 {
     const cmd_core::RequestClass request_class = cmd_core::classify_request(
-        conn.sctx.shell_requested, conn.sctx.pty_requested, scp, conn.sctx.exec_view());
+        conn.sctx.shell_requested, conn.sctx.pty_requested, scp, conn.sctx.exec_view(),
+        config::kCmdMaxLen);
     if (request_class == cmd_core::RequestClass::Console) {
         start_console(conn, now);
         return;

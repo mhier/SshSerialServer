@@ -97,12 +97,18 @@ std::optional<std::int32_t> parse_uint(std::string_view tok)
 }
 
 RequestClass classify_request(bool shell_requested, bool pty_requested, bool scp_requested,
-                              std::string_view exec_command)
+                              std::string_view exec_command, std::size_t max_len)
 {
     if (scp_requested) {
         return RequestClass::Command;
     }
     if (!exec_command.empty()) {
+        /* Enforce the command length bound before the bare bridge verb is
+         * recognised: a padded `console`/`serial` longer than max_len must
+         * reach the parser's over-long rejection, not open the bridge. */
+        if (exec_command.size() > max_len) {
+            return RequestClass::Command;
+        }
         std::string_view tokens[2];
         const std::size_t n = util::tokenize(exec_command, tokens, 2);
         /* Only the bare bridge verb claims the console slot; `console kill`

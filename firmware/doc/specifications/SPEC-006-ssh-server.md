@@ -99,8 +99,10 @@ same-task hooks:
 - `classify_request()` - pure helper in `ssh_commands_core` (host-tested):
   from the shell/pty flags, the exec command or the scp state it returns
   `Console` (shell with PTY, or exec `console`/`serial`) or `Command` (every
-  other exec command, shell without PTY, scp); subsystem requests are refused
-  by the channel-request callback before classification.
+  other exec command, shell without PTY, scp); an exec command longer than
+  `CONFIG_APP_SSH_CMD_MAX_LEN` is always `Command` so the parser rejects it
+  instead of a padded `console`/`serial` opening the bridge; subsystem
+  requests are refused by the channel-request callback before classification.
 - `start_request(entry)` - after a successful handshake (`REQ-003-04`,
   `REQ-003-05`):
   - console request: if the console slot is free, claim it and start the
@@ -124,7 +126,9 @@ same-task hooks:
     closes the channel with exit status 0 (`REQ-005-01`);
   - `exec` with scp (`scp -t ...`): routed to the SCP step (`SPEC-008`);
   - `exec`, other: `ssh_commands_start()` (`SPEC-007`), with the session's own
-    fingerprint; `restart`/`recovery` return pending and are stepped;
+    fingerprint; an over-long exec command reaches the parser and is rejected
+    there with the length error; `restart`/`recovery` return pending and are
+    stepped;
   - `subsystem`: always answered with failure (no SFTP);
   - unknown requests: answered with failure, never left hanging
     (want-reply semantics honoured).
@@ -281,7 +285,8 @@ same-task hooks:
   console slot is exclusive.
 - **Per-session state.** All state that was a local variable or a module
   global is in the connection entry: `SessionCtx` (shell/pty flags, exec
-  command copied into a `CONFIG_APP_SSH_CMD_MAX_LEN` buffer, authenticated key
+  command copied into a `CONFIG_APP_SSH_CMD_MAX_LEN` buffer plus one byte so
+  over-long input stays recognisable, authenticated key
   fingerprint and `have_session_key`), request kind and sub-state, the RPi
   `SequenceHandle` while waiting on a sequence, SCP state, `reboot_pending`,
   `exit_sent`, the FIFO ticket, the idle/closing timers and the output staging
