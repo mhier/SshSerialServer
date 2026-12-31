@@ -114,6 +114,7 @@ void cmd_status(util::SshChannel &ch)
     out(ch, "hostname: %s", config::kHostname);
 #if CONFIG_APP_NET_BACKEND_WIFI
     out(ch, "rssi: %d", static_cast<int>(link.rssi_dbm));
+    out(ch, "wifi_retry: %s", link.retry_pending ? "pending" : "idle");
 #else
     out(ch, "eth_link: %s", link.eth_link_up ? "up" : "down");
 #endif

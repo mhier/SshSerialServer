@@ -163,10 +163,10 @@ Pure `key: value` lines, one per line, no headers (2026-12-12 decision), so
 `ssh ... status | grep '^fan_rpm:'` works:
 
 `version`, `build`, `uptime_s`, `reset_reason`, `net_backend`, `ip`,
-`hostname`, `rssi` (WiFi) or `eth_link` (QEMU/Ethernet), `fan_mode`,
-`fan_state`, `fan_duty_pct`, `fan_setpoint_rpm` (closed loop only),
-`fan_setting_source`, `fan_rpm`, `fan_tacho_hz`, `keys`, `sessions`,
-`console_session`, `ota_slot`, `ota_state`, `postmortem`.
+`hostname`, `rssi` (WiFi) or `eth_link` (QEMU/Ethernet), `wifi_retry` (WiFi
+only), `fan_mode`, `fan_state`, `fan_duty_pct`, `fan_setpoint_rpm` (closed
+loop only), `fan_setting_source`, `fan_rpm`, `fan_tacho_hz`, `keys`,
+`sessions`, `console_session`, `ota_slot`, `ota_state`, `postmortem`.
 
 - `sessions`: the active session count: 1 for the command session running
   `status` plus 1 when the console slot is active (`console_session: none`
@@ -174,6 +174,9 @@ Pure `key: value` lines, one per line, no headers (2026-12-12 decision), so
   sessions.
 - `console_session`: `active` while the console bridge slot is occupied,
   otherwise `none`, from `console_session_active()` (`SPEC-010`).
+- `wifi_retry`: WiFi only (`net_backend: wifi`): `pending` while no IP is held
+  and a reconnect attempt is armed or waiting to be rearmed, otherwise `idle`,
+  from `LinkInfo::retry_pending` (`SPEC-003`).
 
 `postmortem: none` when no task-watchdog post-mortem record is stored
 (`REQ-002-06`); otherwise `postmortem: present` followed by the record fields:

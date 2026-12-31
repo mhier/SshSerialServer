@@ -46,7 +46,8 @@ retry with backoff), never by re-initialising the module.
   }`; `rssi_dbm` is valid only on wifi (`esp_wifi_sta_get_ap_info()`),
   `eth_link_up` only on qemu_eth, and `retry_pending` only on wifi (true while
   no IP is held and a reconnect attempt is armed or waiting to be rearmed, the
-  "offline, retry pending" state). Feeds `status` (`REQ-005-05`).
+  "offline, retry pending" state). Feeds `status` (`REQ-005-05`) as
+  `wifi_retry` (`pending`/`idle`, SPEC-007).
 
 User contract: all calls are non-blocking and safe before IP acquisition; no
 exceptions; the struct is returned by value (POD).

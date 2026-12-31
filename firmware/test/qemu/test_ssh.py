@@ -24,6 +24,11 @@ def test_ssh_auth(qemu, client_key):  # noqa: ARG001
     for cmd in ("help", "status", "fan"):
         result = ssh_run(client_key, qemu.port, cmd)
         assert result.returncode == 0, f"{cmd} failed: {result.stderr}"
+    status_out = ssh_run(client_key, qemu.port, "status").stdout
+    assert "net_backend: qemu_eth" in status_out, status_out
+    assert "eth_link:" in status_out, status_out
+    assert "rssi:" not in status_out, status_out
+    assert "wifi_retry:" not in status_out, status_out
     help_out = ssh_run(client_key, qemu.port, "help").stdout
     assert "ESP32 Serial Console" in help_out
     assert "scp -P" in help_out, "the scp line is part of the help text"
