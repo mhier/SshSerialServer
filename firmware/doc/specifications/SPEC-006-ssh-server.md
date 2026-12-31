@@ -163,8 +163,12 @@ same-task hooks:
   `ota_scp_abort()`. The `session closed (<reason>), free heap: <n>` log is
   emitted after the guards released the buffers, so the heap figure is
   comparable across sessions and across concurrent sessions (`REQ-003-07`,
-  `NFR-000-06`). A pending `reboot_pending` flag triggers `reboot_teardown()`
-  after the entry is free.
+  `NFR-000-06`). The non-RAII runtime fields are reset through
+  `Connection::reset_runtime()`, shared with the acceptance path so an entry
+  returns to the pool and enters a new handshake with the same clean field
+  state; the RAII guards (`ctx`, `session`, `channel`) are released or
+  detached separately. A pending `reboot_pending` flag triggers
+  `reboot_teardown()` after the entry is free.
 - `reboot_teardown()` - when the command-slot entry with `reboot_pending`
   (from `reboot` or a committed scp update) has been cleaned up: close every
   other connection entry without running its request (the console bridge

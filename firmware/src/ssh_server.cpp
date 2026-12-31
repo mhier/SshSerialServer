@@ -591,7 +591,35 @@ struct Connection {
     StagingBuffer<kOutStageBytes> out;
     StagingBuffer<kErrStageBytes> err;
     SessionChannel channel;
+
+    /* Reset every non-RAII runtime field to the entry's initial state. Shared
+     * by release and acceptance so the two paths cannot diverge; the RAII
+     * guards (ctx, session, channel) and the socket are handled separately. */
+    void reset_runtime();
 };
+
+void Connection::reset_runtime()
+{
+    state = ConnState::Free;
+    kind = RequestKind::None;
+    slot_held = false;
+    exit_sent = false;
+    reboot_pending = false;
+    channel_closed = false;
+    command_pending = false;
+    exit_status = 0;
+    close_reason = nullptr;
+    ticket = 0;
+    last_activity_ms = 0;
+    last_rx_bytes = 0;
+    handshake_deadline_ms = 0;
+    closing_deadline_ms = 0;
+    peer_address = 0;
+    sctx.clear();
+    cmd.clear();
+    out.clear();
+    err.clear();
+}
 
 struct SourceRate {
     std::uint32_t address = 0;
@@ -844,22 +872,7 @@ void release_connection(Connection &conn, const char *reason)
     conn.ctx.reset();
 
     const bool reboot_pending = conn.reboot_pending;
-    conn.state = ConnState::Free;
-    conn.kind = RequestKind::None;
-    conn.slot_held = false;
-    conn.exit_sent = false;
-    conn.reboot_pending = false;
-    conn.channel_closed = false;
-    conn.command_pending = false;
-    conn.exit_status = 0;
-    conn.close_reason = nullptr;
-    conn.ticket = 0;
-    conn.handshake_deadline_ms = 0;
-    conn.peer_address = 0;
-    conn.out.clear();
-    conn.err.clear();
-    conn.sctx.clear();
-    conn.cmd.clear();
+    conn.reset_runtime();
 
     ESP_LOGI(TAG, "session closed (%s), free heap: %u", reason,
              static_cast<unsigned>(esp_get_free_heap_size()));
@@ -1352,20 +1365,7 @@ void accept_connection(int listen_fd)
     wolfSSH_SetScpRecvCtx(ssh, &conn->channel);
     wolfSSH_set_fd(ssh, client_fd);
 
-    conn->sctx.clear();
-    conn->cmd.clear();
-    conn->out.clear();
-    conn->err.clear();
-    conn->kind = RequestKind::None;
-    conn->slot_held = false;
-    conn->exit_sent = false;
-    conn->reboot_pending = false;
-    conn->channel_closed = false;
-    conn->command_pending = false;
-    conn->exit_status = 0;
-    conn->close_reason = nullptr;
-    conn->ticket = 0;
-    conn->last_rx_bytes = 0;
+    conn->reset_runtime();
     conn->peer_address = peer_address;
     const std::uint32_t now = now_ms();
     conn->last_activity_ms = now;
