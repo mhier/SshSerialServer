@@ -10,7 +10,10 @@ An ESP32-WROOM-32 board and firmware that provide
 * **fan control**: a 12 V buck converter drives a 3-wire PC case fan; the
   firmware regulates the RPM in closed loop using the fan's tacho signal.
 
-Hardware and firmware have been tested in real world operation.
+> **Disclaimer:** This project was created with the help of AI using locally
+> running open-weights models. The firmware code has not been reviewed by a
+> human. The project has been tested in real-world operation and is in
+> production use.
 
 ## Hardware
 
