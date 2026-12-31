@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* test_ssh_help.cpp - host unit tests for the generated help renderer
  * (header/ssh_help.hpp, src/ssh_help.cpp). Vectors per SPEC-012; requirement
  * IDs per REQ-012-04. */

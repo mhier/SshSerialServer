@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU test registry parity check (SPEC-001-10 step 9).
 
 Fails (exit 1) if a pytest test function in test/qemu/test_*.py has no entry

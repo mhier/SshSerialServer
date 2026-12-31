@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* postmortem.hpp - task-watchdog post-mortem record (SPEC-002, module
  * "postmortem").
  *

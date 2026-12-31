@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* util.hpp - shared low-level utilities (SPEC-002, module "util").
  *
  * The one shared low-level module: result type, the SSH channel abstraction,

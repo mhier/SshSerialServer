@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """CTest fixture setup for the QEMU test cases (SPEC-012).
 
 The individual QEMU tests are separate CTest tests so they can be selected

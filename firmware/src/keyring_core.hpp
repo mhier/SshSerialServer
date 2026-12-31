@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* keyring_core.hpp - pure keyring parsing and NVS-blob codec (SPEC-005,
  * host-tested).
  *

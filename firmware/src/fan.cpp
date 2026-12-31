@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* fan.cpp - two-mode fan control implementation (header/fan.hpp, SPEC-011).
  *
  * LEDC PWM drive (IO21, 25 kHz), PCNT tacho counting on IO13 (both edges,

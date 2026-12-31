@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* rpi_control.hpp - Raspberry Pi power control (SPEC-009, module
  * "rpi_control").
  *

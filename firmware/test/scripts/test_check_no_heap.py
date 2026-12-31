@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """Regression tests for scripts/check_no_heap.py."""
 
 import subprocess

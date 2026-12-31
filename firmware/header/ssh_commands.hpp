@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ssh_commands.hpp - exec-command dispatch (SPEC-007, module "ssh_commands").
  *
  * The exec command interface is the only user interface (REQ-005): every

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* test_util.cpp - host unit tests for the shared low-level utilities
  * (header/util.hpp, src/util.cpp). Covers the fingerprint format
  * (REQ-004-07) and the parsing helpers (REQ-005-02). */

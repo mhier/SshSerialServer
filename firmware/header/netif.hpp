@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* netif.hpp - network backend (SPEC-003, module "netif").
  *
  * Compile-time-selected backend (Wi-Fi STA for hardware, OpenCores Ethernet

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """Fast logic checks for the QEMU restart/fallback harness (SPEC-012)."""
 
 import sys

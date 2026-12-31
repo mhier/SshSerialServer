@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* test_fan_core.cpp - host unit tests for the pure fan control law
  * (src/fan_core.hpp). Vectors per SPEC-012; requirement IDs per REQ-012-04. */
 #include <array>

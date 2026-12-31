@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ota_update.cpp - firmware update state machine (header/ota_update.hpp,
  * SPEC-008).
  *

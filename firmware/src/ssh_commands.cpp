@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ssh_commands.cpp - exec-command dispatch (header/ssh_commands.hpp,
  * SPEC-007).
  *

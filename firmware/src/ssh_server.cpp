@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ssh_server.cpp - SSH server implementation (header/ssh_server.hpp,
  * SPEC-006).
  *

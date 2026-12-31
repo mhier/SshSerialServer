@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU-12 (concurrent sessions) and QEMU-13 (console slot contention) -
 SPEC-012.
 

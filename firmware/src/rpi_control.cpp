@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* rpi_control.cpp - RPi power control implementation (header/rpi_control.hpp,
  * SPEC-009).
  *

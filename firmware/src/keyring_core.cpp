@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* keyring_core.cpp - implementation of the pure keyring core
  * (keyring_core.hpp). Host-tested (SPEC-012); no ESP-IDF. */
 #include "keyring_core.hpp"

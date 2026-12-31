@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU-01 (boot smoke) and QEMU-02 (persistence) - SPEC-012."""
 
 import re

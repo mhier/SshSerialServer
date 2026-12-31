@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* test_rpi_seq.cpp - host unit tests for the pure RPi power-cycle state
  * machine (src/rpi_seq.hpp). Vectors per SPEC-012; requirement IDs per
  * REQ-012-04. */

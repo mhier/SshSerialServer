@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ssh_commands_core.hpp - pure exec-command parser (SPEC-007, host-tested).
  *
  * Tokenising, case-insensitive verbs, whitespace tolerance, sub-command

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """Heap-loop: repeated connect/disconnect (and an aborted scp) asserting a
 stable free heap and no session leak - REQ-003-07, NFR-000-06 (SPEC-012).
 

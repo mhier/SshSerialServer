@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* serial_bridge.cpp - UART2 bridge and history implementation
  * (header/serial_bridge.hpp, SPEC-010).
  *

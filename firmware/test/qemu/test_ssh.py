@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU-03 (SSH auth with a real client) and QEMU-04 (key commands) -
 SPEC-012."""
 

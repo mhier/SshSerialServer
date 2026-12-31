@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* keyring.hpp - authorized SSH keys (SPEC-005, module "keyring").
  *
  * Flat, NVS-backed authorized-key store: every key is equal (REQ-004-01), the

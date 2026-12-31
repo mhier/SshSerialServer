@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ota_scp_sink.hpp - SCP receive session wired to the OTA sink (SPEC-008,
  * module "ota_scp_sink").
  *

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ssh_server.hpp - SSH server (SPEC-006, module "ssh_server").
  *
  * The single wolfSSH server task: a non-blocking event loop that multiplexes

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* test_keyring_core.cpp - host unit tests for the pure keyring core
  * (src/keyring_core.hpp). Vectors per SPEC-012; requirement IDs per
  * REQ-012-04. */

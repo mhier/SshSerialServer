@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* fan_core.hpp - pure fan control law (SPEC-011, host-tested, REQ-009-08).
  *
  * PI step, clamps, RPM conversion, soft-start ramp and the stall state

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU smoke-test harness (SPEC-012, REQ-012).
 
 Plain pytest + subprocess harness over `idf.py qemu` - the fallback documented

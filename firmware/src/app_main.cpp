@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* app_main.cpp - boot sequence (SPEC-002, REQ-002-01).
  *
  * Boot step order: RPi control safe states first (REQ-007-01), then NVS +

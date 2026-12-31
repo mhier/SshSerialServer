@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU-05 (scp -> OTA), QEMU-06 (corrupt image + wrong path) and QEMU-07
 (rollback) - SPEC-012."""
 

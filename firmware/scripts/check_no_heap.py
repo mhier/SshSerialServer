@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """SPEC-000 acceptance check: no heap in project code.
 
 Fails (exit 1) if a firmware source uses new/delete/malloc/calloc/realloc/free

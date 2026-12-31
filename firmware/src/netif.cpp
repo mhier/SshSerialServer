@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* netif.cpp - network backend implementation (header/netif.hpp, SPEC-003).
  *
  * Compile-time-selected backend behind one ready/socket contract (D6): the

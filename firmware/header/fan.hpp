@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* fan.hpp - two-mode fan control (SPEC-011, module "fan").
  *
  * LEDC PWM drive, PCNT both-edge tacho, pure PI closed loop, soft start, stall handling

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """Serial monitor and reset control for the ESP32 programming port (J1).
 
 J1 wires DTR -> IO0 and RTS -> EN directly (see README "Programming / reset

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* hostkey.hpp - SSH host key (SPEC-004, module "hostkey").
  *
  * Generates, persists and serves the Ed25519 SSH host key from LittleFS and

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* rpi_seq.hpp - pure RPi power-cycle state machine (SPEC-009, host-tested).
  *
  * The state machine over an injected clock and an injected GPIO event sink;

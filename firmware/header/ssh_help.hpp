@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* ssh_help.hpp - banner and generated help text (SPEC-007, module "ssh_help").
  *
  * The single help text (REQ-005-01/06) is generated from the command table,

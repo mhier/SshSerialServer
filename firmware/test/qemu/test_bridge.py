@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU-09 (serial-bridge logic) and QEMU-11 (history replay) - SPEC-012.
 
 The stub transport (CONFIG_APP_QEMU_TEST=y) is fed by the qemu_uart_feed exec

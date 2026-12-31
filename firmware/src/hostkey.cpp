@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* hostkey.cpp - SSH host key implementation (header/hostkey.hpp, SPEC-004).
  *
  * Ed25519 host key generation (wolfCrypt), DER persistence on LittleFS and

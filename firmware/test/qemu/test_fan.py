@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+# SPDX-License-Identifier: GPL-3.0-only
 """QEMU-10 (fan mode + setting, CONFIG_APP_FAN_ENABLE=n build) - SPEC-012."""
 
 from conftest import ssh_run  # noqa: F401

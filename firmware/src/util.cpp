@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* util.cpp - implementation of the shared low-level utilities (header/util.hpp).
  *
  * Pure, ESP-IDF-free code compiled into both the firmware and the host unit

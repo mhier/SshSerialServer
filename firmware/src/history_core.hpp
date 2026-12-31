@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 Martin Hierholzer <martin.hierholzer@desy.de>
+// SPDX-License-Identifier: GPL-3.0-only
 /* history_core.hpp - pure history-ring semantics (SPEC-010, host-tested).
  *
  * Ring/line semantics of the RPi console history (REQ-008-07): LF-delimited
