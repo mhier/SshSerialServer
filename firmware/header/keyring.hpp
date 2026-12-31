@@ -21,13 +21,29 @@ enum class KeyOrigin : std::uint8_t {
     Nvs,       /* added at runtime (display only) */
 };
 
+/* Bounds of the fixed owning snapshot returned by keyring_at() (no heap).
+ * kKeyEntryMaxBlob matches keyring_core::kMaxBlobLen. */
+constexpr std::size_t kKeyEntryMaxType = 64;
+constexpr std::size_t kKeyEntryMaxBlob = 640;
+constexpr std::size_t kKeyEntryMaxComment = 128;
+
+/* Owned snapshot of one stored key: all fields are copied into the value, so
+ * it stays valid across later keyring mutations and after the slot is removed
+ * or reused. */
 struct KeyEntry {
     std::uint16_t index;
     KeyOrigin origin;
-    std::string_view type;      /* e.g. "ssh-ed25519" */
-    std::span<const std::uint8_t> blob; /* decoded SSH wire-format blob */
-    std::string_view comment;
-    char fingerprint[util::kFingerprintMaxLen];
+    char type[kKeyEntryMaxType] = {}; /* e.g. "ssh-ed25519" */
+    std::size_t type_len = 0;
+    std::uint8_t blob[kKeyEntryMaxBlob] = {}; /* decoded SSH wire-format blob */
+    std::size_t blob_len = 0;
+    char comment[kKeyEntryMaxComment] = {};
+    std::size_t comment_len = 0;
+    char fingerprint[util::kFingerprintMaxLen] = {};
+
+    std::string_view type_view() const { return {type, type_len}; }
+    std::span<const std::uint8_t> blob_view() const { return {blob, blob_len}; }
+    std::string_view comment_view() const { return {comment, comment_len}; }
 };
 
 /* A key reference: index or fingerprint (key remove <index|SHA256:fp>). */
@@ -43,6 +59,8 @@ esp_err_t keyring_init();
 /* Number of authorized keys; feeds `status: keys`. */
 std::size_t keyring_count();
 
+/* Owned snapshot of the key at index; std::nullopt when the slot is unused.
+ * The returned value owns its data (no views into the mutable table). */
 std::optional<KeyEntry> keyring_at(std::size_t index);
 
 std::optional<std::size_t> keyring_find_blob(std::span<const std::uint8_t> blob);

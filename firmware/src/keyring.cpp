@@ -28,8 +28,10 @@ char s_reply[96];
 
 constexpr std::size_t kMaxKeys = config::kKeyringMaxKeys;
 constexpr std::size_t kMaxBlob = keyring_core::kMaxBlobLen;
-constexpr std::size_t kMaxType = 64;
-constexpr std::size_t kMaxComment = 128;
+constexpr std::size_t kMaxType = kKeyEntryMaxType;
+constexpr std::size_t kMaxComment = kKeyEntryMaxComment;
+static_assert(kKeyEntryMaxBlob == keyring_core::kMaxBlobLen,
+              "KeyEntry snapshot blob bound must match the keyring core");
 
 struct Slot {
     bool used = false;
@@ -287,9 +289,12 @@ std::optional<KeyEntry> keyring_at(std::size_t index)
     entry.index = static_cast<std::uint16_t>(index);
     entry.origin = (slot.origin == keyring_core::kOriginBootstrap) ? KeyOrigin::Bootstrap
                                                                    : KeyOrigin::Nvs;
-    entry.type = std::string_view(slot.type, slot.type_len);
-    entry.blob = std::span<const std::uint8_t>(slot.blob, slot.blob_len);
-    entry.comment = std::string_view(slot.comment, slot.comment_len);
+    entry.type_len = slot.type_len;
+    std::memcpy(entry.type, slot.type, slot.type_len);
+    entry.blob_len = slot.blob_len;
+    std::memcpy(entry.blob, slot.blob, slot.blob_len);
+    entry.comment_len = slot.comment_len;
+    std::memcpy(entry.comment, slot.comment, slot.comment_len);
     std::memcpy(entry.fingerprint, slot.fingerprint, util::kFingerprintMaxLen);
     return entry;
 }

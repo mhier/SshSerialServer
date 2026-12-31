@@ -249,12 +249,12 @@ void key_list(util::SshChannel &ch)
         if (!entry) {
             continue;
         }
+        const std::string_view comment = entry->comment_view();
         out(ch, "%u  %-9.*s  %-23.*s  %.*s %s", static_cast<unsigned>(entry->index),
             static_cast<int>(entry->origin == KeyOrigin::Bootstrap ? 9 : 3),
             entry->origin == KeyOrigin::Bootstrap ? "bootstrap" : "nvs",
-            static_cast<int>(entry->type.size() > 23 ? 23 : entry->type.size()),
-            entry->type.data(), static_cast<int>(entry->comment.size()), entry->comment.data(),
-            entry->fingerprint);
+            static_cast<int>(entry->type_len > 23 ? 23 : entry->type_len), entry->type,
+            static_cast<int>(comment.size()), comment.data(), entry->fingerprint);
     }
 }
 

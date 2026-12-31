@@ -28,13 +28,18 @@ survives OTA untouched (`REQ-004-01`).
 
 `header/keyring.hpp`:
 
-- `struct KeyEntry { std::uint16_t index; Origin origin; std::string_view
-  type; std::span<const std::uint8_t> blob; std::string_view comment; char
-  fingerprint[48]; }` - `Origin` = `bootstrap` | `nvs`, display only
-  (`REQ-004-01`).
+- `struct KeyEntry { std::uint16_t index; Origin origin; char
+  type[kKeyEntryMaxType]; std::size_t type_len; std::uint8_t
+  blob[kKeyEntryMaxBlob]; std::size_t blob_len; char
+  comment[kKeyEntryMaxComment]; std::size_t comment_len; char
+  fingerprint[56]; }` plus `type_view()`, `blob_view()`, `comment_view()`
+  accessors - `Origin` = `bootstrap` | `nvs`, display only (`REQ-004-01`).
+  The structure is a fixed, heap-free owning snapshot; returned values remain
+  valid across later keyring mutations.
 - `esp_err_t keyring_init()`.
 - `std::size_t keyring_count()` - feeds `status: keys`.
-- `std::optional<KeyEntry> keyring_at(std::size_t index)`.
+- `std::optional<KeyEntry> keyring_at(std::size_t index)` - returns an owned
+  copy of the entry, not views into the mutable slot table.
 - `std::optional<std::size_t> keyring_find_blob(std::span<const std::uint8_t>
   blob)` / `keyring_find_fingerprint(std::string_view fp)`.
 - `bool keyring_matches(std::span<const std::uint8_t> blob)` - the
