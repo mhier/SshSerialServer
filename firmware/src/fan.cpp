@@ -514,10 +514,10 @@ void fan_task(void *)
             s_live = live;
             give_lock();
         } else {
-            /* Lock unavailable (cannot happen after fan_init()): no control
-             * action this iteration, report the drive as off. */
-            live.state = FanDriveState::Off;
-            live.duty_pct = 0;
+            /* take_lock() can fail on its 100 ms timeout while a command holds
+             * s_mutex. Skip this control iteration; s_live keeps the last
+             * published live state instead of reporting the drive as off. */
+            ESP_LOGW(TAG, "fan state lock unavailable; skipping control iteration");
         }
 
         if (drive_on) {
