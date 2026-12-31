@@ -17,10 +17,10 @@
  * + esp_ota_begin() sized to the slot capacity; IDLE -> WRITING. */
 esp_err_t ota_begin();
 
-/* One esp_ota_write(); chunks > 4096 B are rejected by the caller contract
- * (bounded writes, REQ-006-02). The slot-capacity check rejects a file as
- * soon as the capacity is exceeded, not after the whole transfer (REQ-006-03);
- * progress is logged every 256 kB (REQ-006-05). */
+/* Splits a span of any size into bounded esp_ota_write() calls (<= 4096 B
+ * each, bounded writes, REQ-006-02). The slot-capacity check rejects a file
+ * as soon as the capacity is exceeded, not after the whole transfer
+ * (REQ-006-03); progress is logged every 256 kB (REQ-006-05). */
 esp_err_t ota_write(std::span<const std::uint8_t> data);
 
 /* esp_ota_end() validates the image (magic, app descriptor, appended
