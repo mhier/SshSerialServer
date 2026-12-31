@@ -207,7 +207,21 @@ Paths are relative to `firmware/`:
 
 ## License
 
-GPLv3 (see [`LICENSE`](LICENSE)). The firmware links wolfSSL/wolfSSH
-(GPLv3-or-commercial) and is therefore distributed under GPLv3.
+### Firmware license
+
+The firmware, its tests and scripts, and the firmware documentation in
+`firmware/` are licensed under GPLv3 (see [`LICENSE`](LICENSE)). The firmware
+links wolfSSL/wolfSSH (GPLv3-or-commercial) and is therefore distributed under
+GPLv3.
+
+### Hardware license
+
+The hardware design files and the corresponding hardware documentation,
+including `ESP32SerialConsole.kicad_pcb`, `ESP32SerialConsole.kicad_pro`,
+`ESP32SerialConsole.kicad_prl`, `ESP32SerialConsole.kicad_sch`,
+`ESP32SerialConsole.step`, `fixture.FCStd` and the hardware sections of this
+README, are licensed under the CERN Open Hardware Licence Version 2 - Strongly
+Reciprocal (`CERN-OHL-S-2.0`). See
+[`LICENSE-CERN-OHL-S-2.0.txt`](LICENSE-CERN-OHL-S-2.0.txt).
 
 Copyright (C) 2026 Martin Hierholzer <martin.hierholzer@desy.de>.

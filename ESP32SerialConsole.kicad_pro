@@ -766,7 +766,11 @@
       "Root"
     ]
   ],
-  "text_variables": {},
+  "text_variables": {
+    "COPYRIGHT": "Copyright (C) 2026 Martin Hierholzer <martin.hierholzer@desy.de>",
+    "LICENSE": "CERN-OHL-S-2.0",
+    "LICENSE_FILE": "LICENSE-CERN-OHL-S-2.0.txt"
+  },
   "tuning_profiles": {
     "meta": {
       "version": 0
