@@ -1313,15 +1313,19 @@ void accept_connection(int listen_fd)
         return;
     }
     /* TCP keepalive: a vanished peer is detected in every session state
-     * (REQ-002-06, REQ-003-07). */
-    int opt_on = 1;
-    int keep_idle = 30;
-    int keep_intvl = 10;
-    int keep_cnt = 3;
-    setsockopt(client_fd, SOL_SOCKET, SO_KEEPALIVE, &opt_on, sizeof(opt_on));
-    setsockopt(client_fd, IPPROTO_TCP, TCP_KEEPIDLE, &keep_idle, sizeof(keep_idle));
-    setsockopt(client_fd, IPPROTO_TCP, TCP_KEEPINTVL, &keep_intvl, sizeof(keep_intvl));
-    setsockopt(client_fd, IPPROTO_TCP, TCP_KEEPCNT, &keep_cnt, sizeof(keep_cnt));
+     * (REQ-002-06, REQ-003-07). TCP_NODELAY avoids the Nagle/delayed-ACK
+     * stall on small SSH replies. The options only tune the connection, so a
+     * failure is logged and the session is still served. */
+    auto apply_socket_option = [client_fd](int level, int name, int value, const char *label) {
+        if (setsockopt(client_fd, level, name, &value, sizeof(value)) < 0) {
+            ESP_LOGW(TAG, "cannot set %s: %d", label, errno);
+        }
+    };
+    apply_socket_option(SOL_SOCKET, SO_KEEPALIVE, 1, "SO_KEEPALIVE");
+    apply_socket_option(IPPROTO_TCP, TCP_KEEPIDLE, 30, "TCP_KEEPIDLE");
+    apply_socket_option(IPPROTO_TCP, TCP_KEEPINTVL, 10, "TCP_KEEPINTVL");
+    apply_socket_option(IPPROTO_TCP, TCP_KEEPCNT, 3, "TCP_KEEPCNT");
+    apply_socket_option(IPPROTO_TCP, TCP_NODELAY, 1, "TCP_NODELAY");
 
     /* Fresh context per connection: the host key is re-read, so `hostkey
      * regen` takes effect from the next handshake; a handshake in progress

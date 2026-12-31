@@ -69,7 +69,7 @@ same-task hooks:
 ## Private function description
 
 - Context and session setup is inline in `accept_connection()` when the
-  entry enters `Handshake`: non-blocking socket, TCP keepalive,
+  entry enters `Handshake`: non-blocking socket, TCP keepalive, `TCP_NODELAY`,
   `wolfSSH_CTX_new(SERVER)`, host key via
   `wolfSSH_CTX_UsePrivateKey_buffer(hostkey_der(), ..., WOLFSSH_FORMAT_ASN1)`
   (a fresh context per connection makes `hostkey regen` take effect from the
@@ -192,8 +192,10 @@ same-task hooks:
   wolfSSL remains `SINGLE_THREADED`; the non-blocking socket usage follows
   wolfSSH's own ESP-IDF multi-session example (`wolfssh_echoserver`).
 - **Accept.** `accept()` on the listen socket; configure the new socket
-  non-blocking (`fcntl(F_SETFL, O_NONBLOCK)`), keep TCP keepalive
-  (30 s idle, 10 s interval, 3 probes). If no connection entry is free, log
+  non-blocking (`fcntl(F_SETFL, O_NONBLOCK)`), enable `TCP_NODELAY` and
+  keep TCP keepalive (30 s idle, 10 s interval, 3 probes); a failing
+  `setsockopt()` is logged and the session is still served. If no connection
+  entry is free, log
   `connection refused (connection limit)` and close the socket. Otherwise
   allocate the entry, build context and session, enter `Handshake` and log
   `connection accepted from <ip>`. The listen backlog is 4 (`SPEC-003`); the
