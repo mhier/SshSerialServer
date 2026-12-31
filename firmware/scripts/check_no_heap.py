@@ -5,7 +5,8 @@ Fails (exit 1) if a firmware source uses new/delete/malloc/calloc/realloc/free
 or an allocating standard container. Comments and string literals are
 stripped first so prose cannot trip the check; a line that genuinely must use
 one of the forbidden tokens is exempted by containing the marker
-"heap-allow" (documented RAII exceptions, SPEC-000).
+"heap-allow" in its original text (documented RAII exceptions, SPEC-000).
+Line numbers are preserved in the stripped text.
 
 Invoked from src/CMakeLists.txt at configure time (SPEC-001-08: the build
 fails loudly)."""
@@ -32,19 +33,17 @@ def strip_comments_and_strings(text: str) -> str:
     out = []
     i = 0
     n = len(text)
-    in_block = False
     while i < n:
-        if in_block:
-            j = text.find("*/", i)
-            if j < 0:
-                break
-            in_block = False
-            i = j + 2
-            continue
         c = text[i]
         if c == "/" and i + 1 < n and text[i + 1] == "*":
-            in_block = True
             i += 2
+            while i < n:
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    i += 2
+                    break
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
             continue
         if c == "/" and i + 1 < n and text[i + 1] == "/":
             j = text.find("\n", i)
@@ -55,8 +54,11 @@ def strip_comments_and_strings(text: str) -> str:
         if c in "\"'":
             quote = c
             i += 1
+            newlines = 0
             while i < n:
                 if text[i] == "\\":
+                    if i + 1 < n and text[i + 1] == "\n":
+                        newlines += 1
                     i += 2
                     continue
                 if text[i] == quote:
@@ -66,6 +68,7 @@ def strip_comments_and_strings(text: str) -> str:
                     break
                 i += 1
             out.append('""')  # replace the literal with an empty one
+            out.append("\n" * newlines)
             continue
         out.append(c)
         i += 1
@@ -79,9 +82,11 @@ def main() -> int:
     violations = 0
     for path in targets:
         text = path.read_text(encoding="utf-8", errors="replace")
+        original_lines = text.splitlines()
         stripped = strip_comments_and_strings(text)
         for lineno, line in enumerate(stripped.splitlines(), start=1):
-            if "heap-allow" in line:
+            original = original_lines[lineno - 1] if lineno <= len(original_lines) else ""
+            if "heap-allow" in original:
                 continue
             for pattern in PATTERNS:
                 m = pattern.search(line)
