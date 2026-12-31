@@ -96,7 +96,11 @@ client-direction escape.
   byte-exact and unlabelled - no marker, separator, prefix or trailing text;
   the client cannot tell replayed from live output (documented limitation).
 - Mutex-guarded: the reader task writes, the SSH task takes a snapshot at
-  bridge start; the lock is held only for buffer manipulation.
+  bridge start; the lock is held only for buffer manipulation. The reader
+  appends history and publishes forward bytes in one critical section under
+  the pipeline lock (`s_forward_mutex`, then `s_history_mutex`); attach,
+  detach and the snapshot take the same pipeline lock, so attachment and
+  stream start are atomic against the reader.
 - Replay chunking: 1 kB chunks, no artificial pacing (2026-12-12 decision);
   the amount replayed is bounded by the buffer budget alone.
 - Scope: history is shown only by `console`; every other command is
@@ -109,7 +113,10 @@ Mutex-guarded single-producer/single-consumer ring, 4096 B static
 `bridge_step()`. The mutex (static semaphore) guards the ring indices and
 buffer so the drop-oldest overflow can update both indices consistently; hold
 time is one memcpy. Bytes are pushed only while a bridge is attached
-(`s_bridge_attached`); exactly one bridge exists at a time (`REQ-003-05`).
+(`s_bridge_attached`, guarded by the same mutex); attach clears the ring and
+sets the flag, detach clears the flag and the ring, both under that mutex, so
+a chunk accepted while detached cannot be published into a later session.
+Exactly one bridge exists at a time (`REQ-003-05`).
 On overflow the oldest chunk is dropped and the event logged on UART0 (must
 not happen at 115200 sustained: ~120 B per 10 ms poll vs 4096 B capacity,
 `REQ-008-08`). A stalled bridge peer that stops draining its channel only
@@ -118,12 +125,15 @@ slot is unaffected (`REQ-003-05`).
 
 ## Bridge step (`REQ-008-02`, `REQ-008-03`, `REQ-008-04`)
 
-- Entry (`bridge_begin()`): the bridge attaches to the forward path
-  **before** the history snapshot is taken, so bytes received during the
-  replay are buffered in the forward ring (never lost) and follow the replay;
-  the snapshot goes into the one static snapshot buffer (console slot
-  exclusive) and is written to the channel staging buffer in 1 kB chunks
-  before live bytes, so the session never starts with a blank screen.
+- Entry (`bridge_begin()`): attaching to the forward path, discarding queued
+  forward bytes and taking the history snapshot happen atomically under the
+  pipeline lock, so each byte is either replayed from the snapshot or
+  forwarded live, never both (no duplicate output); bytes received during the
+  replay are buffered in the forward ring after the snapshot (never lost) and
+  follow the replay. The snapshot goes into the one static snapshot buffer
+  (console slot exclusive) and is written to the channel staging buffer in
+  1 kB chunks before live bytes, so the session never starts with a blank
+  screen.
 - Step (`bridge_step()`, called by the SSH event loop): the event loop's
   `select()` timeout is 10 ms while any session is active (`SPEC-006`), which
   provides the same 10 ms pacing the blocking loop had; the step itself never

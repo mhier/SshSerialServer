@@ -72,12 +72,10 @@ bool s_overflow_logged = false;
  * then, so `console` is refused while it is false (REQ-005-07). */
 bool s_reader_ready = false;
 
-void forward_push(const std::uint8_t *data, std::size_t len)
+/* Caller holds s_forward_mutex and has checked s_bridge_attached. Returns
+ * whether the ring overflowed. */
+bool forward_push_locked(const std::uint8_t *data, std::size_t len)
 {
-    if (!s_bridge_attached.load(std::memory_order_acquire)) {
-        return; /* no consumer: the history ring keeps the bytes */
-    }
-    xSemaphoreTake(s_forward_mutex, portMAX_DELAY);
     const std::size_t cap = config::kBridgeRingBytes;
     const std::size_t used = s_forward.head - s_forward.tail;
     bool overflow = false;
@@ -95,14 +93,40 @@ void forward_push(const std::uint8_t *data, std::size_t len)
         s_forward.buf[(s_forward.head + i) & (cap - 1)] = data[i];
     }
     s_forward.head += len;
+    return overflow;
+}
+
+/* History append and forward publication happen in one critical section under
+ * s_forward_mutex, the same lock that guards attach/detach and the history
+ * snapshot. A byte is therefore either part of the replay snapshot (and not
+ * forwarded) or forwarded live (and not in the snapshot), never both, and a
+ * chunk accepted while detached can never be published into a later session.
+ * Lock order: s_forward_mutex, then s_history_mutex. */
+void reader_publish(const std::uint8_t *data, std::size_t len)
+{
+#if CONFIG_APP_RPI_HISTORY_ENABLE
+    bool pushed = false;
+    bool overflow = false;
+    xSemaphoreTake(s_forward_mutex, portMAX_DELAY);
+    history_append(data, len);
+    if (s_bridge_attached.load(std::memory_order_acquire)) {
+        overflow = forward_push_locked(data, len);
+        pushed = true;
+    }
     xSemaphoreGive(s_forward_mutex);
 
-    if (overflow && !s_overflow_logged) {
-        s_overflow_logged = true;
-        ESP_LOGW(TAG, "forward ring overflow; oldest data dropped");
-    } else if (!overflow) {
-        s_overflow_logged = false;
+    if (pushed) {
+        if (overflow && !s_overflow_logged) {
+            s_overflow_logged = true;
+            ESP_LOGW(TAG, "forward ring overflow; oldest data dropped");
+        } else if (!overflow) {
+            s_overflow_logged = false;
+        }
     }
+#else
+    (void)data;
+    (void)len;
+#endif
 }
 
 std::size_t forward_pop(std::uint8_t *out, std::size_t cap)
@@ -290,10 +314,7 @@ void uart_reader_task(void *)
          * recovers without terminating. */
         std::size_t n = transport().read(buf, sizeof(buf));
         while (n > 0) {
-#if CONFIG_APP_RPI_HISTORY_ENABLE
-            history_append(buf, n);
-#endif
-            forward_push(buf, n);
+            reader_publish(buf, n);
             n = transport().read(buf, sizeof(buf));
         }
         vTaskDelay(pdMS_TO_TICKS(config::kHistoryPollMs));
@@ -321,7 +342,19 @@ std::uint8_t s_snapshot[config::kHistoryBytes + config::kHistoryMaxLine];
 bool bridge_attach()
 {
 #if CONFIG_APP_RPI_HISTORY_ENABLE
+    /* Attach, discard any queued bytes and take the history snapshot under
+     * the pipeline lock: the reader publishes history and forward bytes under
+     * the same lock, so no byte can be both replayed and forwarded. Bytes
+     * received during the replay are published after the snapshot and follow
+     * it in order (REQ-008-07/08). */
+    xSemaphoreTake(s_forward_mutex, portMAX_DELAY);
+    s_forward.head = 0;
+    s_forward.tail = 0;
     s_bridge_attached.store(true, std::memory_order_release);
+    xSemaphoreTake(s_history_mutex, portMAX_DELAY);
+    s_replay_len = s_history.snapshot(s_snapshot, sizeof(s_snapshot));
+    xSemaphoreGive(s_history_mutex);
+    xSemaphoreGive(s_forward_mutex);
     return true;
 #else
     /* Degraded mode: the bridge owns RX for its duration only. */
@@ -337,17 +370,19 @@ bool bridge_attach()
 
 void bridge_detach()
 {
-    s_bridge_attached.store(false, std::memory_order_release);
 #if CONFIG_APP_RPI_HISTORY_ENABLE
-    /* A producer that passed the attachment check before the store can still
-     * commit here: let it finish, then discard everything queued for the old
-     * console. History still captures bytes received while detached; the next
-     * attach snapshots them before starting a fresh forward stream. */
+    /* Clearing the attachment flag and the ring under the pipeline lock makes
+     * detach atomic against the reader: after this critical section no chunk
+     * accepted for the old console can be published, so nothing leaks into the
+     * next session. History still captures bytes received while detached; the
+     * next attach snapshots them before starting a fresh forward stream. */
     xSemaphoreTake(s_forward_mutex, portMAX_DELAY);
+    s_bridge_attached.store(false, std::memory_order_release);
     s_forward.head = 0;
     s_forward.tail = 0;
     xSemaphoreGive(s_forward_mutex);
 #else
+    s_bridge_attached.store(false, std::memory_order_release);
     uart_driver_delete(static_cast<uart_port_t>(kUartNum));
 #endif
 }
@@ -416,19 +451,15 @@ bool bridge_begin(util::SshChannel &ch)
         return false;
     }
 
-    /* Attach before the snapshot: bytes received during the replay are
-     * buffered in the forward ring (never lost) and follow the replay in
-     * order (REQ-008-07/08). */
+    /* Attach and take the history snapshot atomically: bytes received during
+     * the replay are published after the snapshot and follow it in order
+     * (never lost, never duplicated; REQ-008-07/08). */
     if (!bridge_attach()) {
         return false;
     }
     s_kill_requested = false;
     s_replay_offset = 0;
-#if CONFIG_APP_RPI_HISTORY_ENABLE
-    xSemaphoreTake(s_history_mutex, portMAX_DELAY);
-    s_replay_len = s_history.snapshot(s_snapshot, sizeof(s_snapshot));
-    xSemaphoreGive(s_history_mutex);
-#else
+#if !CONFIG_APP_RPI_HISTORY_ENABLE
     s_replay_len = 0;
 #endif
     s_active = true;
