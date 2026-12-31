@@ -33,7 +33,7 @@ char s_line[192];
 
 CommandOutcome finished(int exit_status)
 {
-    return CommandOutcome{exit_status, true, false};
+    return CommandOutcome{.exit_status = exit_status, .done = true, .reboot_pending = false};
 }
 
 void out(util::SshChannel &ch, const char *fmt, ...)
@@ -440,7 +440,7 @@ CommandOutcome ssh_commands_start(std::string_view command, util::SshChannel &ch
         state.sequence = *handle;
         state.sequence_kind = restart ? "restart" : "recovery";
         state.waiting_sequence = true;
-        return CommandOutcome{0, false, false};
+        return CommandOutcome{.exit_status = 0, .done = false, .reboot_pending = false};
     }
     case cmd_core::Verb::BootSel:
         if (!rpi_control_ready()) {
@@ -477,7 +477,7 @@ CommandOutcome ssh_commands_start(std::string_view command, util::SshChannel &ch
          * kill the connection without a close and the ssh client would hang
          * until its own timeout. */
         out(ch, "rebooting...");
-        return CommandOutcome{0, true, true};
+        return CommandOutcome{.exit_status = 0, .done = true, .reboot_pending = true};
     case cmd_core::Verb::Exit:
         return finished(0);
     case cmd_core::Verb::Help: {
@@ -532,7 +532,7 @@ CommandOutcome ssh_commands_step(CommandState &state, util::SshChannel &ch)
          * only a closed channel or a dead connection means the client is
          * gone - the sequence then runs to completion in the background. */
         if (!ch.is_closed()) {
-            return CommandOutcome{0, false, false};
+            return CommandOutcome{.exit_status = 0, .done = false, .reboot_pending = false};
         }
         state.waiting_sequence = false;
         return finished(0);
