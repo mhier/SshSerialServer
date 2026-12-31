@@ -7,7 +7,6 @@ current run only (the log file is appended across runs and restarts)."""
 
 import re
 import subprocess
-import time
 
 from conftest import ssh_args, ssh_run
 
@@ -20,9 +19,10 @@ def _free_heap(line: str) -> int:
     return int(match.group(1))
 
 
-def _session_end(qemu, reason: str = "exec") -> int:
+def _session_end(qemu, reason: str = "exec", timeout: float = 60) -> int:
     """Wait for the next session-end line and return its free-heap figure."""
-    line = qemu.wait_for(rf"session closed \({reason}\), free heap: \d+")
+    line = qemu.wait_for(rf"session closed \({reason}\), free heap: \d+",
+                         timeout=timeout)
     return _free_heap(line)
 
 
@@ -47,10 +47,12 @@ def test_heap_stability(qemu, client_key, images):
          str(v2_app), "console@127.0.0.1:/firmware.bin"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    time.sleep(2)
-    proc.kill()
-    proc.wait(timeout=10)
-    _session_end(qemu, reason="scp-failed")
+    try:
+        qemu.wait_for(r"scp receiving firmware\.bin", timeout=60)
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+    _session_end(qemu, reason="scp-failed", timeout=120)
 
     # The device still serves and has recovered the aborted transfer's heap
     # (transient buffer growth is tolerated, a leak is not).
