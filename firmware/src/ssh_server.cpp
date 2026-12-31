@@ -1296,12 +1296,12 @@ void accept_connection(int listen_fd)
         return;
     }
     conn->ctx.reset(ctx);
-    const std::span<const std::uint8_t> pem = hostkey_pem();
+    const std::span<const std::uint8_t> der = hostkey_der();
     /* WOLFSSH_FORMAT_ASN1 (PKCS#8 DER), not PEM: wolfSSH's PEM path calls
      * wc_CertPemToDer(PRIVATEKEY_TYPE), which wolfSSL rejects; see the note in
      * hostkey.cpp. */
     const int key_ret = wolfSSH_CTX_UsePrivateKey_buffer(
-        ctx, pem.data(), static_cast<word32>(pem.size()), WOLFSSH_FORMAT_ASN1);
+        ctx, der.data(), static_cast<word32>(der.size()), WOLFSSH_FORMAT_ASN1);
     if (key_ret != WS_SUCCESS) {
         ESP_LOGE(TAG, "host key rejected by wolfSSH (ret %d)", key_ret);
         conn->ctx.reset();

@@ -101,7 +101,7 @@ case-insensitive; surrounding/repeated whitespace is tolerated
 | `key remove <index or SHA256:fp>` | index or fingerprint | remove any key; refuse the session's own key (`REQ-004-06`) | 0 / non-zero | SPEC-005 |
 | `key clear yes` | mandatory `yes` | remove all except the session key | 0 / non-zero | SPEC-005 |
 | `hostkey fp` | none | print the host-key SHA256 fingerprint (`REQ-003-02`) | 0 | SPEC-004 |
-| `hostkey regen` | none | rotate the host key, warn about `known_hosts` | 0 | SPEC-004 |
+| `hostkey regen` | none | rotate the host key, warn about `known_hosts`; a key that could not be persisted stays live as an ephemeral key | 0; non-zero when generation or persistence fails | SPEC-004 |
 | `reboot` | none | reply, close the channel with status 0, then the SSH task ends all other sessions (console bridge, waiting commands) and calls `esp_restart()` once the session is released | 0 | SPEC-002, SPEC-006 |
 | `exit` / `quit` | none | no-op, close cleanly with 0 (`REQ-005-01`) | 0 | - |
 | `help` / `?` / empty | none | the help text (`REQ-005-01`, `REQ-005-06`) | 0 | below |

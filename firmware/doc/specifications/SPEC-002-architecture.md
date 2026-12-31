@@ -287,7 +287,7 @@ entries, not on the task stack, so the stack size is unchanged.
 | history ring | uart_reader task | SSH task (replay at bridge start) | mutex, held only for buffer manipulation |
 | bridge forward ring | uart_reader task | SSH task (console-slot bridge step) | mutex-guarded SPSC ring, fixed 4096 B (one memcpy hold time) |
 | BOOT_SEL runtime state | rpi_control task (sequences), SSH task (`bootsel`, command slot) | SSH task (`bootsel`) | atomic bool mirror; manual changes refused while a sequence is active |
-| host key PEM | SSH task (command-slot `hostkey regen`) | SSH task (context creation at connection start) | none needed (same task; context creation and regen never interleave) |
+| host key DER | SSH task (command-slot `hostkey regen`) | SSH task (context creation at connection start) | none needed (same task; context creation and regen never interleave) |
 | OTA state | SSH task (command-slot scp) | SSH task | none needed (only the command slot runs scp, at most one at a time) |
 
 Only the SSH task touches wolfSSH objects; wolfSSL stays compiled

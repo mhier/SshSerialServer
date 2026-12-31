@@ -31,7 +31,7 @@ in progress keeps the context (and thus the host key) it built
 ## Dependencies
 
 - External: `wolfssl__wolfssh` (1.6.0), lwIP sockets.
-- Internal: `netif` (listen socket, link info), `hostkey` (PEM, fingerprint),
+- Internal: `netif` (listen socket, link info), `hostkey` (DER, fingerprint),
   `keyring` (auth match), `ssh_commands`/`ssh_help` (dispatch, banner),
   `ssh_commands_core` (request classification), `ota_scp_sink` (scp routing),
   `serial_bridge` (console bridge step, `console_session_active`/`kill`),
@@ -71,7 +71,7 @@ same-task hooks:
 - Context and session setup is inline in `accept_connection()` when the
   entry enters `Handshake`: non-blocking socket, TCP keepalive,
   `wolfSSH_CTX_new(SERVER)`, host key via
-  `wolfSSH_CTX_UsePrivateKey_buffer(hostkey_pem(), ..., WOLFSSH_FORMAT_ASN1)`
+  `wolfSSH_CTX_UsePrivateKey_buffer(hostkey_der(), ..., WOLFSSH_FORMAT_ASN1)`
   (a fresh context per connection makes `hostkey regen` take effect from the
   next handshake), `wolfSSH_SetUserAuth(ctx, &public_key_auth_cb)`,
   `wolfSSH_SetUserAuthTypes(ctx, &user_auth_types_cb)`, the channel-request
