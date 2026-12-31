@@ -413,8 +413,7 @@ util::Result keyring_remove(KeyRef ref, std::string_view session_fingerprint)
 
     /* Lockout invariant (REQ-004-06): the key that authenticated the current
      * session cannot be removed by that session. */
-    if (std::string_view(s_slots[*index].fingerprint,
-                         std::strlen(s_slots[*index].fingerprint)) == session_fingerprint) {
+    if (keyring_fingerprint_of(*index) == session_fingerprint) {
         ESP_LOGW(TAG, "removal of the session's own key #%u refused",
                  static_cast<unsigned>(*index));
         return {util::ResultCode::ErrDenied,
@@ -462,8 +461,7 @@ util::Result keyring_clear(std::string_view session_fingerprint)
         if (!s_slots[i].used) {
             continue;
         }
-        if (std::string_view(s_slots[i].fingerprint,
-                             std::strlen(s_slots[i].fingerprint)) == session_fingerprint) {
+        if (keyring_fingerprint_of(i) == session_fingerprint) {
             /* The session key is never removed (REQ-004-06). */
             kept = true;
             continue;
@@ -488,8 +486,7 @@ util::Result keyring_clear(std::string_view session_fingerprint)
         if (!s_slots[i].used) {
             continue;
         }
-        if (std::string_view(s_slots[i].fingerprint,
-                             std::strlen(s_slots[i].fingerprint)) == session_fingerprint) {
+        if (keyring_fingerprint_of(i) == session_fingerprint) {
             continue;
         }
         ESP_LOGI(TAG, "key #%u removed by clear (session %.*s)",
