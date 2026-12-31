@@ -21,7 +21,7 @@ import paramiko
 import pytest
 
 from conftest import (OTA_REBOOT_MARK, QemuDevice, RUN_DIR,  # noqa: F401
-                      make_flash_image, ssh_args, ssh_run)
+                      make_flash_image, non_loopback_ipv4, ssh_args, ssh_run)
 
 FEED_CHUNK_BYTES = 240
 CONSOLE_REFUSED = "console session already active; use 'console kill' to terminate it"
@@ -264,6 +264,22 @@ def handshake_qemu(images, request):
     flash = RUN_DIR / f"flash-{request.node.name}.bin"
     make_flash_image(images, "handshake", flash)
     dev = QemuDevice(flash, flash.stem)
+    try:
+        dev.boot()
+    except BaseException:
+        dev.stop()
+        raise
+    yield dev
+    dev.stop()
+
+
+@pytest.fixture
+def multi_source_qemu(fresh_flash: Path):
+    """A fresh flash image with a second host-side source address."""
+    source = non_loopback_ipv4()
+    if source is None:
+        pytest.skip("no non-loopback IPv4 address for a second QEMU source")
+    dev = QemuDevice(fresh_flash, fresh_flash.stem, extra_source=source)
     try:
         dev.boot()
     except BaseException:
@@ -1132,6 +1148,78 @@ def test_preauth_reconnect_rate_limit(qemu, client_key):
             rejected.close()
         for sock in raw:
             sock.close()
+
+
+def test_source_admission_per_source(multi_source_qemu, client_key):  # noqa: ARG001
+    """QEMU-12: per-source handshake and connection-rate limits use separate
+    buckets; a flooded source does not block another source address."""
+    dev = multi_source_qemu
+    assert dev.extra_source is not None
+    assert dev.extra_source_port is not None
+    alt_host = dev.extra_source
+    alt_port = dev.extra_source_port
+    main_source = "10.0.2.2"
+    main_accepted = rf"connection accepted from {re.escape(main_source)}"
+    alt_accepted = rf"connection accepted from {re.escape(alt_host)}"
+    raw: list[socket.socket] = []
+
+    def close_raw() -> None:
+        while raw:
+            raw.pop().close()
+
+    try:
+        # Rate limit: fill the main source's one-second window, confirm the
+        # refusal, then show the second source is admitted independently.
+        window_start = time.monotonic()
+        rate_mark = dev.log_mark()
+        for _ in range(2):
+            raw.append(socket.create_connection(("127.0.0.1", dev.port),
+                                                timeout=10))
+        dev.wait_for_log(rate_mark, main_accepted, count=2, timeout=20)
+
+        close_mark = dev.log_mark()
+        raw.pop(0).close()
+        dev.wait_for_log(close_mark, r"session closed \(", count=1, timeout=20)
+        for _ in range(2):
+            churn_mark = dev.log_mark()
+            churn = socket.create_connection(("127.0.0.1", dev.port),
+                                             timeout=10)
+            dev.wait_for_log(churn_mark, main_accepted, count=1, timeout=20)
+            churn.close()
+            dev.wait_for_log(churn_mark, r"session closed \(", count=1,
+                             timeout=20)
+
+        raw.append(socket.create_connection(("127.0.0.1", dev.port),
+                                            timeout=10))
+        dev.wait_for_log(
+            rate_mark, r"connection refused \(source connection rate limit\)",
+            count=1, timeout=20)
+        assert time.monotonic() - window_start < 1.0, \
+            "main-source churn exceeded the rate window"
+
+        alt_mark = dev.log_mark()
+        raw.append(socket.create_connection((alt_host, alt_port), timeout=10))
+        dev.wait_for_log(alt_mark, alt_accepted, count=1, timeout=20)
+
+        # Handshake cap: after the rate window ends, the main source reaches
+        # its two-entry handshake cap; the second source still completes a
+        # command session alongside its earlier handshake entry.
+        time.sleep(1.1)
+        cap_mark = dev.log_mark()
+        raw.append(socket.create_connection(("127.0.0.1", dev.port),
+                                            timeout=10))
+        dev.wait_for_log(cap_mark, main_accepted, count=1, timeout=20)
+        raw.append(socket.create_connection(("127.0.0.1", dev.port),
+                                            timeout=10))
+        dev.wait_for_log(cap_mark,
+                         r"connection refused \(source handshake limit\)",
+                         count=1, timeout=20)
+
+        status = ssh_run(client_key, alt_port, "status", host=alt_host)
+        assert status.returncode == 0, status.stderr
+        dev.wait_for_log(cap_mark, alt_accepted, count=1, timeout=20)
+    finally:
+        close_raw()
 
 
 def test_stalled_command_session_isolation(qemu, images, client_key, tmp_path):  # noqa: ARG001

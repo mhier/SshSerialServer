@@ -625,25 +625,52 @@ std::size_t source_handshake_count(std::uint32_t address)
     return count;
 }
 
-bool source_rate_allowed(std::uint32_t address, std::uint32_t now)
+SourceRate *find_source_rate(std::uint32_t address)
 {
-    SourceRate *record = nullptr;
-    SourceRate *oldest = &s_source_rates.front();
-    for (SourceRate &candidate : s_source_rates) {
-        if (candidate.used && candidate.address == address) {
-            record = &candidate;
-            break;
-        }
-        if (!candidate.used) {
-            oldest = &candidate;
-            break;
-        }
-        if (now - candidate.last_seen_ms > now - oldest->last_seen_ms) {
-            oldest = &candidate;
+    for (SourceRate &record : s_source_rates) {
+        if (record.used && record.address == address) {
+            return &record;
         }
     }
+    return nullptr;
+}
+
+SourceRate *find_free_source_rate()
+{
+    for (SourceRate &record : s_source_rates) {
+        if (!record.used) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+SourceRate *find_oldest_source_rate(std::uint32_t now)
+{
+    SourceRate *oldest = nullptr;
+    for (SourceRate &record : s_source_rates) {
+        if (!record.used) {
+            continue;
+        }
+        if (oldest == nullptr ||
+            now - record.last_seen_ms > now - oldest->last_seen_ms) {
+            oldest = &record;
+        }
+    }
+    return oldest;
+}
+
+bool source_rate_allowed(std::uint32_t address, std::uint32_t now)
+{
+    SourceRate *record = find_source_rate(address);
     if (record == nullptr) {
-        record = oldest;
+        record = find_free_source_rate();
+        if (record == nullptr) {
+            record = find_oldest_source_rate(now);
+        }
+        if (record == nullptr) {
+            return false;
+        }
         *record = SourceRate{};
         record->used = true;
         record->address = address;
@@ -660,15 +687,17 @@ bool source_rate_allowed(std::uint32_t address, std::uint32_t now)
     return true;
 }
 
-void note_source_handshake_success(std::uint32_t address, std::uint32_t now)
+/* A completed handshake deliberately opens a fresh rate window for its
+ * source: authenticated sessions are not counted against the limit that
+ * bounds unauthenticated reconnect churn. A source still in the handshake
+ * keeps its window. */
+void reset_source_rate_after_handshake(std::uint32_t address, std::uint32_t now)
 {
-    for (SourceRate &record : s_source_rates) {
-        if (record.used && record.address == address) {
-            record.window_started_ms = now;
-            record.last_seen_ms = now;
-            record.connections = 0;
-            return;
-        }
+    SourceRate *record = find_source_rate(address);
+    if (record != nullptr) {
+        record->window_started_ms = now;
+        record->last_seen_ms = now;
+        record->connections = 0;
     }
 }
 
@@ -1082,15 +1111,7 @@ void step_handshake(Connection &conn, std::uint32_t now)
     }
     conn.last_activity_ms = now;
 
-    if (r == WS_SCP_INIT) {
-        note_source_handshake_success(conn.peer_address, now);
-        /* An `scp -t ...` exec request: wolfSSH auto-detected the SCP
-         * command; the receive session runs in the command slot. */
-        conn.channel.attach(conn.session.get(), wolfSSH_ChannelNext(conn.session.get(), nullptr));
-        start_request(conn, true, now);
-        return;
-    }
-    if (r != WS_SUCCESS) {
+    if (r != WS_SUCCESS && r != WS_SCP_INIT) {
         const char *const name = (r == WS_FATAL_ERROR)
                                      ? wolfSSH_get_error_name(conn.session.get())
                                      : wolfSSH_ErrorToName(r);
@@ -1098,9 +1119,11 @@ void step_handshake(Connection &conn, std::uint32_t now)
         release_connection(conn, "handshake-error");
         return;
     }
-    note_source_handshake_success(conn.peer_address, now);
+    /* WS_SCP_INIT is an `scp -t ...` exec request: wolfSSH auto-detected the
+     * SCP command; the receive session runs in the command slot. */
+    reset_source_rate_after_handshake(conn.peer_address, now);
     conn.channel.attach(conn.session.get(), wolfSSH_ChannelNext(conn.session.get(), nullptr));
-    start_request(conn, false, now);
+    start_request(conn, r == WS_SCP_INIT, now);
 }
 
 void step_active(Connection &conn, std::uint32_t now)

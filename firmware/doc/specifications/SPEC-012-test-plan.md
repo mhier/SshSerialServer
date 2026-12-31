@@ -107,18 +107,21 @@ device keeps serving, `REQ-003-04`).
   `qemu-09-bridge-input-before-escape`, `qemu-10-fan-setting`,
   `qemu-11-history-replay`, `qemu-11-history-disabled`,
   `qemu-12-concurrent-sessions`, `qemu-12-bridge-survives-sequence`,
-  `qemu-12-command-waits`, `qemu-12-scp-wait-reboot`,
-  `qemu-12-reboot-ends-bridge`, `qemu-12-scp-wait-failed`,
-  `qemu-12-scp-wait-aborted`, `qemu-12-connection-limit`,
-  `qemu-12-stalled-handshake`, `qemu-12-stalled-command`,
-  `qemu-12-hostkey-regen-bridge`, `qemu-12-hostkey-regen-handshake`,
-  `qemu-12-command-fifo`, `qemu-12-slot-freed-at-exit`,
-  `qemu-12-queued-restart-reboot`, `qemu-13-console-slot`,
-  `qemu-13-console-kill`, `qemu-13-console-kill-none`,
-  `qemu-heap-stability`, `qemu-heap-concurrent`. One requirement test case
-  can be split into several CTests (QEMU-04 has three, QEMU-09 has three,
-  QEMU-11 has two, QEMU-12 has fifteen, QEMU-13 has three; the table below
-  keeps the requirement-level grouping).
+  `qemu-12-command-waits`, `qemu-12-waiting-disconnect`,
+  `qemu-12-scp-wait-reboot`, `qemu-12-reboot-ends-bridge`,
+  `qemu-12-scp-wait-failed`, `qemu-12-scp-wait-aborted`,
+  `qemu-12-connection-limit`, `qemu-12-stalled-handshake`,
+  `qemu-12-handshake-deadline`, `qemu-12-source-handshake-limit`,
+  `qemu-12-reconnect-rate-limit`, `qemu-12-source-admission-per-source`,
+  `qemu-12-stalled-command`, `qemu-12-hostkey-regen-bridge`,
+  `qemu-12-hostkey-regen-handshake`, `qemu-12-command-fifo`,
+  `qemu-12-slot-freed-at-exit`, `qemu-12-queued-restart-reboot`,
+  `qemu-13-console-slot`, `qemu-13-console-kill`,
+  `qemu-13-console-kill-none`, `qemu-heap-stability`,
+  `qemu-heap-concurrent`. One requirement test case can be split into
+  several CTests (QEMU-04 has three, QEMU-09 has three, QEMU-11 has two,
+  QEMU-12 has twenty, QEMU-13 has three; the table below keeps the
+  requirement-level grouping).
   The setup test builds the shared key, images and base flash image once; the
   cases run with `QEMU_USE_PREBUILT=1` and do not write shared artefacts.
 - The interpreter is the managed one: `<build>/deps/pyvenv` with the pinned
@@ -215,7 +218,7 @@ device keeps serving, `REQ-003-04`).
 | QEMU-09 | Serial-bridge logic | first try `uart_set_loop_back()`; if the QEMU UART does not implement it, the stub transport (`CONFIG_APP_QEMU_TEST=y`) feeds the bridge via `qemu_uart_feed`; assert byte-exact round trip over the SSH channel (including Ctrl-C input), an interactive login (no exec command, PTY) opening the bridge, clean Ctrl-] termination, and input bytes before Ctrl-] in the same chunk ending the bridge cleanly without echo and reaching the stub UART2 TX (drained with `qemu_uart_tx`) | `REQ-003-04`, `REQ-005-01`, `REQ-008-02/04/06` |
 | QEMU-10 | Fan mode + setting (`CONFIG_APP_FAN_ENABLE=n` build) | fresh image: `fan` reports `fan_mode: open`, `fan_duty_pct: 50`, `fan_setting_source: default`; `fan duty 30` -> restart -> `open`/`30`/`nvs`; `fan 900` -> restart -> `closed`/`fan_setpoint_rpm: 900`; `fan off` + restart -> the **stored** mode again; `fan duty 0` rejected; `fan duty 99` clamped to 90 with the applied value reported | `REQ-009-06/07` |
 | QEMU-11 | Serial history replay | stub transport: feed synthetic Pi bytes **before** any session exists -> `console` -> the fed bytes arrive first (byte-exact, unlabelled), then live bytes; feed more than the buffer holds -> only the newest lines are replayed; `CONFIG_APP_RPI_HISTORY_ENABLE=n` build -> `console` starts blank | `REQ-008-07/08` |
-| QEMU-12 | Concurrent sessions | a `console` bridge session (stub transport, as in tests 9/11) stays active while a second SSH connection runs `status`, `fan` and `bootsel`: the commands succeed, `status` reports `sessions: 2` and `console_session: active`, the bridge stream stays byte-exact; the bridge survives a `restart`/`recovery` sequence in the command slot (shortened QEMU timings); a command arriving while the sequence runs waits and then succeeds (FIFO order for two queued commands); a waiting client that disconnects before admission is released without running its command and its entry is freed; a second `scp` waiting while the first commits ends with the reboot, while a first upload that fails or is aborted lets the waiting upload proceed; `reboot` in the command slot ends the bridge session and restarts the device, and a command queued behind a committing upload is not admitted while the reboot is pending; the four-entry table refuses a fifth connection with a log line while active sessions continue, and a stalled handshake or stalled command session leaves the other slot running; `hostkey regen` during an active bridge or an in-progress handshake leaves existing sessions undisturbed and the handshake completes with the old or new key consistently; a queued command starts as soon as the exit status is sent, not after the 2 s closing drain | `REQ-003-02/05`, `REQ-002-06`, `REQ-007-04`, `REQ-005-05`, `REQ-006-04/06` |
+| QEMU-12 | Concurrent sessions | a `console` bridge session (stub transport, as in tests 9/11) stays active while a second SSH connection runs `status`, `fan` and `bootsel`: the commands succeed, `status` reports `sessions: 2` and `console_session: active`, the bridge stream stays byte-exact; the bridge survives a `restart`/`recovery` sequence in the command slot (shortened QEMU timings); a command arriving while the sequence runs waits and then succeeds (FIFO order for two queued commands); a waiting client that disconnects before admission is released without running its command and its entry is freed; a second `scp` waiting while the first commits ends with the reboot, while a first upload that fails or is aborted lets the waiting upload proceed; `reboot` in the command slot ends the bridge session and restarts the device, and a command queued behind a committing upload is not admitted while the reboot is pending; the four-entry table refuses a fifth connection with a log line while active sessions continue, and a stalled handshake or stalled command session leaves the other slot running; the per-source handshake cap and connection-rate limit reject a flooded source while a second source is admitted independently; `hostkey regen` during an active bridge or an in-progress handshake leaves existing sessions undisturbed and the handshake completes with the old or new key consistently; a queued command starts as soon as the exit status is sent, not after the 2 s closing drain | `REQ-003-02/05`, `REQ-002-06`, `REQ-007-04`, `REQ-005-05`, `REQ-006-04/06` |
 | QEMU-13 | Console slot contention | a second `console` request while a bridge is active is refused actively (non-zero exit status, message naming `console kill`) and the active bridge keeps working; `console kill` ends the active session and frees the slot; a new `console` connects afterwards; `console kill` with no active bridge exits 0 and reports that none was active; `status` reports `console_session` and `sessions` correctly (`none`/1 vs `active`/2) | `REQ-003-05`, `REQ-008-02/04`, `REQ-005-02/05` |
 | Heap loop | Session stability | repeated connect/disconnect, then an aborted scp; every session end logs the free heap after the session released its buffers, and the current run's figures must not drift (a leak, or heap not recovered after the aborted transfer, fails) | `REQ-003-07`, `NFR-000-06` |
 | Concurrent heap loop | Concurrent session stability | a console bridge session stays active while command sessions connect and disconnect repeatedly (including `status`/`fan` and an aborted scp); every session end log is read with log marks, the figures must not drift, and after the bridge ends the free heap is back at the same baseline as before the bridge started | `REQ-003-05`, `REQ-003-07`, `NFR-000-06` |
@@ -230,8 +233,9 @@ contaminate each other.
 
 Review-gap coverage added: parallel console key lockout (QEMU-04); a waiting
 upload behind a failed or aborted upload, connection-limit refusal,
-stalled-session isolation, host-key regeneration during a parallel handshake
-and active sessions, FIFO admission order, release of the command slot at the
+stalled-session isolation, per-source admission limits checked from two
+source addresses, host-key regeneration during a parallel handshake and
+active sessions, FIFO admission order, release of the command slot at the
 exit status, blocked admission while a reboot is pending and release of a
 waiting client that disconnects before admission (QEMU-12); input before the
 escape in the same chunk asserted to reach UART2 (QEMU-09); and the

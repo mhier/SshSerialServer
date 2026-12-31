@@ -82,11 +82,30 @@ class FallbackBootMissed(pytest.fail.Exception):
             f"fallback boot log:\n{log}")
 
 
-def _free_port() -> int:
+def _free_port(bind_addr: str = "127.0.0.1") -> int:
     """A host port that is free right now (QEMU user-mode forwarding)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.bind((bind_addr, 0))
         return sock.getsockname()[1]
+
+
+def non_loopback_ipv4() -> str | None:
+    """A local non-loopback IPv4 address, or None when the host has none.
+
+    QEMU user-mode networking translates loopback hostfwd connections to its
+    virtual host address (10.0.2.2). A hostfwd bound to a non-loopback local
+    address reaches the guest with that address as its source, which lets a
+    test exercise the firmware's per-source admission buckets."""
+    for target in (("192.0.2.1", 9), ("8.8.8.8", 53)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect(target)
+                address = sock.getsockname()[0]
+        except OSError:
+            continue
+        if not address.startswith("127.") and address != "0.0.0.0":
+            return address
+    return None
 
 
 def _idf_path() -> Path:
@@ -294,9 +313,12 @@ def flash_base(images: dict) -> Path:
 class QemuDevice:
     """One `idf.py qemu` instance with UART0 on pipes and an SSH forward."""
 
-    def __init__(self, flash_file: Path, name: str):
+    def __init__(self, flash_file: Path, name: str,
+                 extra_source: str | None = None):
         self.flash_file = flash_file
         self.name = name
+        self.extra_source = extra_source
+        self.extra_source_port: int | None = None
         self.log_path = RUN_DIR / f"qemu-{name}.log"
         self._log = None
         self._lines: list[str] = []
@@ -312,6 +334,12 @@ class QemuDevice:
         can run several QEMU tests in parallel."""
         RUN_DIR.mkdir(parents=True, exist_ok=True)
         self.port = _free_port()
+        self.extra_source_port = None
+        extra_forward = ""
+        if self.extra_source is not None:
+            self.extra_source_port = _free_port(self.extra_source)
+            extra_forward = (
+                f",hostfwd=tcp:{self.extra_source}:{self.extra_source_port}-:22")
         # Append: after a power cycle the log keeps the earlier boots.
         self._log = self.log_path.open("a" if self.log_path.exists() else "w")
         # Per-device eFuse copy, so parallel QEMU instances never share it.
@@ -327,6 +355,7 @@ class QemuDevice:
             f"-global driver=timer.esp32.timg,property=wdt_disable,value=true "
             f"-nographic -serial mon:stdio "
             f"-nic user,model=open_eth,hostfwd=tcp::{self.port}-:22"
+            f"{extra_forward}"
         )
         self._proc = subprocess.Popen(
             ["bash", "-c", cmd],
@@ -614,12 +643,13 @@ def ssh_args(client_key: Path, port: int) -> list[str]:
 
 def ssh_run(client_key: Path, port: int, command: str,
             timeout: int = COMMAND_TIMEOUT_S,
-            extra_opts: list[str] | None = None) -> subprocess.CompletedProcess:
+            extra_opts: list[str] | None = None,
+            host: str = "127.0.0.1") -> subprocess.CompletedProcess:
     opts = ssh_args(client_key, port)
     if extra_opts:
         opts = extra_opts + opts
     return subprocess.run(
-        ["ssh", *opts, f"{SSH_USER}@127.0.0.1", command],
+        ["ssh", *opts, f"{SSH_USER}@{host}", command],
         capture_output=True, text=True, timeout=timeout,
     )
 

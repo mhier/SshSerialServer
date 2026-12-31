@@ -195,6 +195,21 @@ same-task hooks:
   `connection accepted from <ip>`. The listen backlog is 4 (`SPEC-003`); the
   four-entry connection table is the bound for concurrent, waiting and
   handshaking connections (`REQ-003-05`).
+- **Source admission.** Before an entry is allocated, two per-source checks
+  run on the peer address (`source_handshake_count()`,
+  `source_rate_allowed()`): at most `kMaxPreauthConnectionsPerSource = 2`
+  entries of one source may be in `Handshake`, and at most
+  `kMaxSourceConnectionsPerWindow = 4` connections per one-second window are
+  admitted from one source. The rate table holds 16 recent sources; a new
+  source uses a free slot, or evicts the least recently seen entry when all
+  slots are used (`find_source_rate()`, `find_free_source_rate()`,
+  `find_oldest_source_rate()`). A completed handshake (shell, exec or scp)
+  deliberately resets that source's rate window
+  (`reset_source_rate_after_handshake()`), so authenticated reconnects are
+  not charged against the unauthenticated churn limit while sources still in
+  the handshake keep their windows. Refusals log `connection refused
+  (source handshake limit) from <ip>` or `connection refused (source
+  connection rate limit) from <ip>`.
 - **Slots.** Two fixed slots: `console` (exclusive; a console request claims
   it and a second console request while it is occupied is refused actively,
   `REQ-003-05`) and `command` (one command at a time). The command slot is

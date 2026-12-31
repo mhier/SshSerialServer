@@ -194,6 +194,7 @@ _fw_add_qemu_test(qemu-12-stalled-handshake "test_concurrent.py::test_stalled_ha
 _fw_add_qemu_test(qemu-12-handshake-deadline "test_concurrent.py::test_handshake_deadline_with_peer_traffic")
 _fw_add_qemu_test(qemu-12-source-handshake-limit "test_concurrent.py::test_preauth_source_handshake_limit")
 _fw_add_qemu_test(qemu-12-reconnect-rate-limit "test_concurrent.py::test_preauth_reconnect_rate_limit")
+_fw_add_qemu_test(qemu-12-source-admission-per-source "test_concurrent.py::test_source_admission_per_source")
 _fw_add_qemu_test(qemu-12-stalled-command "test_concurrent.py::test_stalled_command_session_isolation")
 _fw_add_qemu_test(qemu-12-hostkey-regen-bridge "test_concurrent.py::test_hostkey_regen_with_active_bridge")
 _fw_add_qemu_test(qemu-12-hostkey-regen-handshake "test_concurrent.py::test_hostkey_regen_during_handshake")
