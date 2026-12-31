@@ -51,15 +51,17 @@ bool bridge_begin(util::SshChannel &ch);
  * drains the pending TX buffer into UART2 without blocking, forwards channel
  * input to the pending TX buffer (checking the escape) only while that buffer
  * has room, forwards live bytes while the staging buffer has room, checks
- * channel EOF and the kill request. A full TX buffer or UART FIFO is
- * back-pressure, not a blocking wait. Returns Running or the termination
- * reason. */
+ * channel EOF and the kill request. An escape or EOF is reported only once the
+ * pending TX buffer has drained; channel input is not read after it. A full TX
+ * buffer or UART FIFO is back-pressure, not a blocking wait. Returns Running or
+ * the termination reason. */
 BridgeEvent bridge_step(util::SshChannel &ch);
 
-/* Release the bridge state, discard any pending TX bytes, detach from the
- * forward path and log "bridge closed (<reason>)" on UART0 (REQ-008-04). The
- * bridge never flushes UART2. The caller (SPEC-006) sends the session's exit
- * status and frees the console slot. */
+/* Release the bridge state, discard any remaining pending TX bytes (the tail
+ * is already drained before Escape or Eof), detach from the forward path and
+ * log "bridge closed (<reason>)" on UART0 (REQ-008-04). The bridge never
+ * flushes UART2. The caller (SPEC-006) sends the session's exit status and
+ * frees the console slot. */
 void bridge_end(BridgeEvent reason);
 
 /* True while a bridge session is active (between bridge_begin() and

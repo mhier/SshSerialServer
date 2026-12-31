@@ -323,6 +323,7 @@ connection entry (`REQ-003-05`).
 | UART2 driver RX ring | 2048 B (`CONFIG_APP_RPI_RX_BUFFER`) |
 | history ring | 4096 B (`CONFIG_APP_RPI_HISTORY_BYTES`) |
 | bridge forward ring | 4096 B (constexpr) |
+| bridge pending TX ring | 512 B (`s_tx_pending`, constexpr) |
 | keyring table | 16 entries, worst case ~12 KB (RSA-4096 blobs + comments) |
 | connection table + per-session state | 4 entries: descriptor, 1 KB command copy, 48 B fingerprint, handle, timers, ~6 KB |
 | output staging buffers | 4 x (4096 B stdout + 256 B stderr), ~17 KB |

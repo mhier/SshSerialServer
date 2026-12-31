@@ -64,10 +64,13 @@ client-direction escape.
   -> escape check -> pending TX ring (only while the ring has room), forward
   ring -> output staging (only while `stdout_room()` has room), termination
   check (`is_eof()`, which is true for a peer half-close as well as a gone or
-  dead channel; ends the bridge), kill-request check; returns `Running` or the
-  termination reason (`Escape`, `Eof` from `is_eof()`, `Disconnect` when a
-  channel write fails, `UartError` when the UART write fails, `Killed`).
-- `void bridge_end(BridgeEvent)` - discard pending TX bytes, detach from the
+  dead channel), kill-request check. An escape or EOF is latched and reported
+  only once the pending TX ring has drained (channel input is not read after
+  the latch, so bytes after the escape are ignored); returns `Running` or the
+  termination reason (`Escape`, `Eof`, `Disconnect` when a channel write
+  fails, `UartError` when the UART write fails, `Killed`).
+- `void bridge_end(BridgeEvent)` - discard any remaining pending TX bytes
+  (the tail was already drained before `Escape` or `Eof`), detach from the
   forward path, release the bridge state, log `bridge closed (<reason>)` on
   UART0 (`REQ-008-04`). The caller (`SPEC-006`) sends the session's exit
   status and frees the console slot.
@@ -143,11 +146,13 @@ slot is unaffected (`REQ-003-05`).
   output staging buffer while `stdout_room()` has room, drain the pending TX
   ring to UART2, channel input -> scan for the escape -> append to the pending
   TX ring -> drain again, forward ring -> output staging while `stdout_room()`
-  has room, peer half-close check (`is_eof()` ends the bridge), disconnect
-  check (`is_closed()`), kill-request check. The SSH task feeds the watchdog
-  every loop iteration. One-way latency <= 50 ms (`NFR-000-07`) also while a
-  command session runs in parallel; no byte drops at 115200 sustained (driver
-  ring + immediate drain, `REQ-008-01/08`).
+  has room, peer half-close check (`is_eof()`), disconnect check, kill-request
+  check. An escape or EOF is latched and reported only once the pending TX
+  ring has drained: while the tail is queued the step keeps draining without
+  reading channel input, and bytes after the escape are ignored as before. The
+  SSH task feeds the watchdog every loop iteration. One-way latency <= 50 ms
+  (`NFR-000-07`) also while a command session runs in parallel; no byte drops
+  at 115200 sustained (pending TX ring + immediate drain, `REQ-008-01/08`).
   Accepted trade-off: during an scp upload the flash erase/write in the
   command-slot step (`SPEC-008`) can stall the SSH task beyond the 50 ms
   target; the bridge stays functional and byte-exact and other commands keep
@@ -160,29 +165,35 @@ slot is unaffected (`REQ-003-05`).
   unsent remainder stays queued for the next step. If the pending ring itself
   is full, channel input is not read until the next step frees room: that is
   back-pressure on the channel, not a blocking wait in the shared event loop,
-  and it preserves byte order. On termination (escape, EOF, disconnect, kill,
-  UART error) bytes still queued in the pending ring are discarded; the
-  bridge never flushes UART2 and never waits for TX completion.
+  and it preserves byte order. On escape or EOF the pending tail is drained
+  before the termination is reported, so no queued channel bytes are lost; on
+  the other terminations (disconnect, kill, UART error) bytes still queued in
+  the pending ring are discarded. The bridge never flushes UART2 and never
+  waits for TX completion.
 - Escape: `CONFIG_APP_BRIDGE_ESCAPE` (default Ctrl-], 0x1D) is detected
   **only on channel -> UART2 input bytes** (2026-12-12 decision): replayed
   and live Pi output is never scanned, so a 0x1D inside the history simply
-  displays and cannot end the session. On escape the bridge terminates and
-  the session exits like any finished exec command; bytes before the escape in
-  the same chunk are queued and drained to UART2 before the termination is
-  reported. Every other input byte, including Ctrl-C (0x03), is forwarded
+  displays and cannot end the session. On escape the bridge latches the
+  escape, stops reading channel input (bytes after the escape are ignored as
+  before) and terminates once the pending TX tail has drained, so bytes before
+  the escape in the same chunk reach UART2 in order before the termination is
+  reported; the session then exits like any finished exec command. Every
+  other input byte, including Ctrl-C (0x03), is forwarded
   unchanged to UART2; `ssh -t` keeps the client terminal raw so these bytes
   arrive instead of acting locally.
 - Operator termination: `console kill` from a parallel command session sets
   the kill request (`console_session_kill()`); the next `bridge_step()`
-  returns `Killed` and ends the bridge like the escape does, freeing the
+  returns `Killed` immediately, discarding any pending TX tail and freeing the
   console slot (`REQ-003-05`, `REQ-005-02`, `REQ-008-04`).
-- Other terminations: peer half-close (`is_eof()`), channel close/connection
-  death (`is_closed()`), UART error (`REQ-008-04`).
+- Other terminations: peer half-close (`is_eof()`, reported once the pending
+  TX tail has drained), channel close/connection death (`is_closed()`), UART
+  error (`REQ-008-04`).
 - Exit (`bridge_end()`): log `bridge closed (<reason>)` on UART0 (never
-  UART2) with `escape`, `eof`, `disconnect`, `uart error` or `killed`; pending
-  TX bytes are discarded; the bridge never flushes UART2 - the continuous
-  reader keeps draining it; the bridge is detached; UART2 TX returns to
-  idle-high (`REQ-008-05`).
+  UART2) with `escape`, `eof`, `disconnect`, `uart error` or `killed`; any
+  pending TX tail was already drained before `escape`/`eof`, otherwise the
+  remaining pending TX bytes are discarded; the bridge never flushes UART2 -
+  the continuous reader keeps draining it; the bridge is detached; UART2 TX
+  returns to idle-high (`REQ-008-05`).
 - Parallel command sessions: a command slot session runs between bridge steps
   in the same SSH task; its output goes only to its own channel staging
   buffer, it never writes UART2, and it does not touch the bridge state,
