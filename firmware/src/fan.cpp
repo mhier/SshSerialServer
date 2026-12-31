@@ -509,12 +509,28 @@ esp_err_t fan_init()
     s_edge_tail.store(0);
     s_tacho.reset();
     if (!fan_hw_init()) {
-        /* Boot step 6 is warning-only: the SSH server must stay reachable. */
+        /* Boot step 5 is warning-only: the SSH server must stay reachable. */
         ESP_LOGW(TAG, "fan hardware init failed; fan control unavailable");
         return ESP_OK;
     }
-    s_hw_ok = true;
     fan_drive_apply(0); /* safe state: duty 0 */
+
+    /* Create the control task before reporting the drive as available: without
+     * the task there is no control loop and no tacho sampling, so a failure
+     * leaves the output at duty 0 and the API reporting the hardware as
+     * unavailable. Boot step 6 is warning-only: the SSH server must stay
+     * reachable. */
+    if (xTaskCreateStatic(&fan_task, "fan", kTaskStackBytes / sizeof(StackType_t), nullptr,
+                          kTaskPriority, s_task_stack, &s_task_tcb) == nullptr) {
+        ESP_LOGW(TAG, "fan task creation failed; fan control unavailable");
+        if (s_tacho_timer != nullptr && esp_timer_stop(s_tacho_timer) != ESP_OK) {
+            ESP_LOGW(TAG, "tacho poll timer stop failed");
+        }
+        fan_drive_apply(0);
+        s_hw_ok = false;
+        return ESP_OK;
+    }
+    s_hw_ok = true;
 
     /* Boot enables the drive with the loaded/stored setting (REQ-009-04/06):
      * the first iterations ramp from 0 to the operating point. `fan off` is
@@ -523,12 +539,6 @@ esp_err_t fan_init()
         s_drive_enabled = true;
         fan_core::boot_start(s_core);
         give_lock();
-    }
-
-    if (xTaskCreateStatic(&fan_task, "fan", kTaskStackBytes / sizeof(StackType_t), nullptr,
-                          kTaskPriority, s_task_stack, &s_task_tcb) == nullptr) {
-        ESP_LOGW(TAG, "fan task creation failed");
-        return ESP_OK;
     }
 #else
     /* No task; IO21 driven to the safe low state (REQ-009-07). */
